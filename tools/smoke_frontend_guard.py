@@ -7,10 +7,10 @@ player_fix = (ROOT / "v23_player_fix.js").read_text("utf-8")
 
 marker = "2.3.2 observer guard"
 assert marker in html, "frontend observer guard missing"
-assert "<script src=\"/ux_enhancements.js\"></script>" in html
-assert "<script src=\"/v23_features.js\"></script>" in html
-assert html.index(marker) < html.index("<script src=\"/ux_enhancements.js\"></script>"), "observer guard must run before UX observer"
-assert html.index(marker) < html.index("<script src=\"/v23_features.js\"></script>"), "observer guard must run before v23 features"
+assert "<script src=\"/ux_enhancements.js?v=2.4.1\"></script>" in html
+assert "<script src=\"/v23_features.js?v=2.4.1\"></script>" in html
+assert html.index(marker) < html.index("<script src=\"/ux_enhancements.js?v=2.4.1\"></script>"), "observer guard must run before UX observer"
+assert html.index(marker) < html.index("<script src=\"/v23_features.js?v=2.4.1\"></script>"), "observer guard must run before v23 features"
 assert "target===document.body" in html
 assert "target?.id==='rescanBtn'" in html
 assert "attributeFilter:['disabled']" in html
@@ -29,7 +29,7 @@ assert "function cleanDrag(state = armedDrag" in player_fix
 assert "event.stopPropagation();" in player_fix
 assert "dropTargetAt(event.clientX, event.clientY" in player_fix
 assert "url.includes('/api/media/probe')" in player_fix
-assert "setTimeout(() => controller.abort(), 3500)" in player_fix
+assert "setTimeout(() => controller.abort(), 6500)" in player_fix
 assert "video.removeAttribute('src')" not in player_fix
 assert "video.src =" not in player_fix
 assert "compatBtn.click()" not in player_fix

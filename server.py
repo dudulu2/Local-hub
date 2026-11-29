@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import hashlib
 import mimetypes
 import os
 import re
@@ -46,19 +48,156 @@ class MediaStore:
         self._metadata = self._load_metadata()
 
     def _load_metadata(self) -> dict:
-        try:
-            raw = json.loads(self.metadata_path.read_text("utf-8"))
-            if isinstance(raw, dict) and isinstance(raw.get("items"), dict):
-                return raw
-        except (OSError, json.JSONDecodeError):
-            pass
+        # Never silently replace a damaged metadata file with an empty library.
+        backup = self.metadata_path.with_suffix(".bak.json")
+        for path in (self.metadata_path, backup):
+            try:
+                raw = json.loads(path.read_text("utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("items"), dict) and all(isinstance(v,dict) for v in raw["items"].values()):
+                    return raw
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                pass
+        if self.metadata_path.exists() or backup.exists():
+            raise ValueError("LocalHub metadata is damaged; preserve metadata.json and its backup before recovery.")
         return {"version": 1, "items": {}}
 
     def _save_metadata(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         temp = self.metadata_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self._metadata, ensure_ascii=False, indent=2), "utf-8")
+        backup = self.metadata_path.with_suffix(".bak.json")
+        backup_temp = backup.with_suffix(".tmp")
+        try:
+            previous = self.metadata_path.read_bytes()
+            parsed = json.loads(previous)
+            if isinstance(parsed, dict) and isinstance(parsed.get("items"), dict):
+                backup_temp.write_bytes(previous)
+                os.replace(backup_temp, backup)
+        except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
+            pass
+        temp.write_text(json.dumps(self._metadata, ensure_ascii=False, indent=2, allow_nan=False), "utf-8")
         os.replace(temp, self.metadata_path)
+
+    @staticmethod
+    def _file_identity(stat) -> str:
+        # Windows NTFS and POSIX file identities survive same-volume renames.
+        if not stat.st_ino:
+            return ""
+        return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+
+    @staticmethod
+    def _clean_progress(value) -> dict:
+        if not isinstance(value, dict):
+            raise ValueError("Invalid progress")
+        try:
+            t, d, at = (float(value.get(k, value.get("updated", 0) if k == "at" else 0)) for k in ("time", "duration", "at"))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid progress") from exc
+        if not all(math.isfinite(n) for n in (t, d, at)) or d <= 0 or t < 0 or at < 0:
+            raise ValueError("Invalid progress")
+        return {"time": min(t, d), "duration": d, "at": min(at, time.time()*1000)}
+
+    def user_state(self) -> dict:
+        with self.lock:
+            items = self._metadata["items"]
+            return {
+                "ok": True,
+                "library": hashlib.sha256(os.path.normcase(str(self.root)).encode("utf-8")).hexdigest(),
+                "favorites": [rel for rel, entry in items.items() if entry.get("favorite") is True],
+                "progress": {rel: entry["progress"] for rel, entry in items.items() if isinstance(entry.get("progress"), dict)},
+            }
+
+    def update_user_state(self, payload: dict) -> dict:
+        action = payload.get("action")
+        with self.lock:
+            items = self._metadata["items"]
+            changes = {}
+            missing = []
+            def entry_for(rel):
+                if not isinstance(rel, str):
+                    raise ValueError("Invalid media path")
+                path = self.resolve_media(rel)
+                canonical = path.relative_to(self.root).as_posix()
+                if canonical != rel or any(part.startswith(".") for part in Path(canonical).parts):
+                    raise ValueError("Invalid media path")
+                entry = dict(changes.get(rel, items.get(rel, {})))
+                entry["fileIdentity"] = self._file_identity(path.stat())
+                return entry
+
+            if action == "import":
+                favorites = payload.get("favorites", [])
+                progress = payload.get("progress", {})
+                if not isinstance(favorites, list) or not isinstance(progress, dict):
+                    raise ValueError("Invalid legacy state")
+                # Merge only existing media. Explicit false is a tombstone: an
+                # old browser must never resurrect a favorite removed after migration.
+                favorite_ids = set(x for x in favorites if isinstance(x, str))
+                for rel in dict.fromkeys([*(x for x in favorites if isinstance(x, str)), *progress]):
+                    try:
+                        entry = entry_for(rel)
+                    except (ValueError, OSError):
+                        missing.append(rel)
+                        continue
+                    if rel in favorite_ids:
+                        entry.setdefault("favorite", True)
+                    if rel in progress:
+                        try:
+                            old = self._clean_progress(progress[rel])
+                            if "progress" not in entry:
+                                entry["progress"] = old
+                        except ValueError:
+                            pass
+                    changes[rel] = entry
+            elif action in {"favorite", "progress"}:
+                rel = payload.get("path")
+                entry = entry_for(rel)
+                if action == "favorite":
+                    value = payload.get("value")
+                    if not isinstance(value, bool):
+                        raise ValueError("Invalid favorite")
+                    entry["favorite"] = value
+                else:
+                    value = self._clean_progress(payload.get("value"))
+                    if value["at"] >= (entry.get("progress") or {}).get("at", 0):
+                        entry["progress"] = value
+                changes[rel] = entry
+            else:
+                raise ValueError("Unknown user state action")
+
+            before = {rel: items.get(rel) for rel in changes}
+            if any(items.get(rel) != entry for rel, entry in changes.items()):
+                items.update(changes)
+                try:
+                    self._save_metadata()
+                except Exception:
+                    for rel, entry in before.items():
+                        if entry is None:
+                            items.pop(rel, None)
+                        else:
+                            items[rel] = entry
+                    raise
+            if action == "import":
+                return {**self.user_state(), "unmatched": missing}
+            return {"ok": True, "path": rel, "favorite": changes[rel].get("favorite", False),
+                    "progress": changes[rel].get("progress")}
+
+    def _reconcile_user_paths(self, identities: dict[str, list[str]], existing: set[str]) -> None:
+        # Only a unique identity match may move a missing record. Keep unmatched
+        # records instead of discarding favorites on a temporary missing drive.
+        with self.lock:
+            items = self._metadata["items"]
+            mapping = {}
+            for rel, entry in list(items.items()):
+                if rel in existing or not entry.get("fileIdentity"):
+                    continue
+                matches = identities.get(entry["fileIdentity"], [])
+                if len(matches) == 1 and matches[0] not in items and not (self.root / rel).exists():
+                    try:
+                        if self._file_identity((self.root / matches[0]).stat()) == entry["fileIdentity"]:
+                            mapping[rel] = matches[0]
+                    except OSError:
+                        pass
+            if mapping:
+                self._move_metadata(mapping)
 
     @staticmethod
     def _clean_tags(tags) -> list[str]:
@@ -213,6 +352,7 @@ class MediaStore:
 
     def scan(self) -> list[dict]:
         items: list[dict] = []
+        identities: dict[str, list[str]] = {}
         with self.lock:
             metadata_items = dict(self._metadata.get("items", {}))
         for current, dirs, files in os.walk(self.root):
@@ -235,6 +375,9 @@ class MediaStore:
                 except OSError:
                     continue
                 rel_text = relative.as_posix()
+                identity = self._file_identity(stat)
+                if identity:
+                    identities.setdefault(identity, []).append(rel_text)
                 folder = relative.parent.as_posix() if relative.parent != Path(".") else ""
                 tags = metadata_items.get(rel_text, {}).get("tags", [])
                 items.append({
@@ -250,6 +393,12 @@ class MediaStore:
                     "tags": tags if isinstance(tags, list) else [],
                     "url": "/media/" + urllib.parse.quote(rel_text, safe="/"),
                 })
+        self._reconcile_user_paths(identities, {item["id"] for item in items})
+        # Re-read tags after any successful external rename reconciliation.
+        with self.lock:
+            for item in items:
+                tags = self._metadata["items"].get(item["id"], {}).get("tags", [])
+                item["tags"] = tags if isinstance(tags, list) else []
         items.sort(key=lambda item: item["name"].casefold())
         return items
 
@@ -285,7 +434,8 @@ def make_handler(store: MediaStore):
         def _headers(self, status: int, content_type: str, length: int | None = None, extra: dict | None = None):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-cache" if content_type.startswith("application/json") else "public, max-age=3600")
+            if not extra or "Cache-Control" not in extra:
+                self.send_header("Cache-Control", "no-cache" if content_type.startswith(("application/json","text/html","text/css","text/javascript","application/javascript")) else "public, max-age=3600")
             self.send_header("X-Content-Type-Options", "nosniff")
             if length is not None:
                 self.send_header("Content-Length", str(length))
@@ -335,7 +485,7 @@ def make_handler(store: MediaStore):
             except OSError:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+            content_type = {".ts":"video/mp2t",".mp4":"video/mp4",".m4v":"video/mp4"}.get(file_path.suffix.lower()) or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
             range_header = self.headers.get("Range", "").strip()
             start, end = 0, max(0, total - 1)
             status = HTTPStatus.OK
@@ -395,6 +545,10 @@ def make_handler(store: MediaStore):
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
 
+            if path == "/api/user-state":
+                self._json(store.user_state())
+                return
+
             if path == "/api/media":
                 query = urllib.parse.parse_qs(parsed.query)
                 force = query.get("rescan", ["0"])[0] == "1"
@@ -438,6 +592,14 @@ def make_handler(store: MediaStore):
 
         def do_POST(self):
             parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/user-state":
+                try:
+                    self._json(store.update_user_state(self._read_json()))
+                except FileNotFoundError as exc:
+                    self._error_json(HTTPStatus.NOT_FOUND, str(exc))
+                except (ValueError, OSError) as exc:
+                    self._error_json(HTTPStatus.BAD_REQUEST, str(exc))
+                return
             if parsed.path != "/api/manage":
                 self._error_json(HTTPStatus.NOT_FOUND, "接口不存在")
                 return

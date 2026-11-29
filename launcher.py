@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -175,15 +176,14 @@ def cleanup_compat_cache(root: Path) -> None:
             return
     except Exception:
         pass
-    try:
-        shutil.rmtree(root / ".localhub" / "compat", ignore_errors=True)
-    except OSError:
-        pass
 
 
 def configure_server(root: Path):
     """Install LocalHub extensions exactly once for this process and return server module."""
     import server
+    if getattr(server, "_localhub_configured", False):
+        cleanup_compat_cache(root)
+        return server
     import smart_mode
     import catalog_cache
     import preview_support
@@ -213,23 +213,31 @@ def configure_server(root: Path):
     io_support.install(server)
     auto_tag_support.install(server, smart_mode)
     siglip_support.install(server, auto_tag_support)
+    server._localhub_configured = True
     cleanup_compat_cache(root)
     return server
 
 
-def create_http_server(root: Path):
+def create_http_server(root: Path, preferred_port: int = PREFERRED_PORT):
     """Synchronously bind the HTTP server and persist request-thread exceptions."""
     server_module = configure_server(root)
     store = server_module.MediaStore(root)
     handler = server_module.make_handler(store)
 
     class LoggedThreadingHTTPServer(server_module.ThreadingHTTPServer):
+        allow_reuse_address = os.name != "nt"
+
+        def server_bind(self):
+            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
         def handle_error(self, request, client_address):
             detail = "".join(traceback.format_exception(*sys.exc_info()))
             write_server_log(root, f"client={client_address!r}\n{detail}")
 
     try:
-        httpd = LoggedThreadingHTTPServer((HOST, PREFERRED_PORT), handler)
+        httpd = LoggedThreadingHTTPServer((HOST, preferred_port), handler)
     except OSError:
         httpd = LoggedThreadingHTTPServer((HOST, 0), handler)
     httpd.daemon_threads = True
@@ -269,7 +277,7 @@ def self_test() -> int:
 
         with tempfile.TemporaryDirectory(prefix="localhub-selftest-") as tmp:
             root = Path(tmp)
-            httpd, port = create_http_server(root)
+            httpd, port = create_http_server(root, preferred_port=0)
             thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             thread.start()
             base = f"http://{HOST}:{port}"

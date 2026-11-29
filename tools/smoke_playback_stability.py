@@ -20,7 +20,7 @@ def main() -> None:
     probe_source = (ROOT / "media_probe.py").read_text("utf-8")
 
     assert "video.addEventListener('click'" in js
-    assert "/api/compat/cancel" in js
+    assert "/api/compat/cancel" in smart and "/api/compat/cancel" not in js
     assert "hover-interactive" in js
     assert "lh-player-portrait" in js and "lh-player-portrait" in css
     assert "video.addEventListener('stalled'" in js and "video.addEventListener('waiting'" in js
@@ -45,7 +45,10 @@ def main() -> None:
     )
     assert "无法确认可靠帧率" in risks
     strategy, mode, _ = media_probe._strategy(".mp4", "h264", "aac", timeline_risk=True)
-    assert strategy == "compat" and mode == "transcode"
+    assert strategy == "conditional" and mode == "remux"
+
+    assert media_probe._strategy(".ts","h264","aac")[1] == "remux"
+    assert media_probe._strategy(".ts","mpeg2video","mp2")[1] == "transcode"
 
     legacy_strategy, legacy_mode, _ = media_probe._strategy(".avi", "h264", "mp3", timeline_risk=False)
     assert legacy_strategy == "compat" and legacy_mode == "transcode"
@@ -79,6 +82,7 @@ def main() -> None:
             "transcode",
         )
         assert reason and "系统播放器" in reason
+        assert not manager._auto_block_reason(source, {"ok": True, "duration": 9000}, "remux")
 
         long_mpg = root / "long.mpg"
         long_mpg.write_bytes(b"x")

@@ -1,4 +1,5 @@
 import sys
+import socket
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -57,4 +58,17 @@ with TemporaryDirectory() as tmp:
 
     assert RootCompat.called, "cleanup_root was not called"
 
-print("launcher startup cleanup smoke test passed")
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            occupied.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        occupied.bind(("127.0.0.1",0))
+        occupied.listen(1)
+        old_port = occupied.getsockname()[1]
+        httpd, new_port = launcher.create_http_server(root, preferred_port=old_port)
+        try:
+            assert old_port != new_port, (old_port,new_port)
+        finally:
+            httpd.server_close()
+print("launcher startup cleanup and occupied port smoke test passed")

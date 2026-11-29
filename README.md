@@ -10,7 +10,7 @@
 
 [English](README_EN.md) · [标准版 EXE](../../releases/latest/download/LocalHub.exe) · [LocalHub with AI](../../releases/latest/download/LocalHub-with-AI.zip) · [发行说明](RELEASE_NOTES.md)
 
-[![Version](https://img.shields.io/badge/stable-2.4.0-f59e0b)](../../releases/latest)
+[![Version](https://img.shields.io/badge/stable-2.4.1-f59e0b)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-x64-222222)
 ![Local First](https://img.shields.io/badge/local--first-127.0.0.1-222222)
 ![AI Tag](https://img.shields.io/badge/AI%20Tag-local-222222)

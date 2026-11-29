@@ -326,11 +326,11 @@ def install(server_module, auto_tag_support_module) -> None:
         base_html = (app_dir / "smart_index.html").read_text("utf-8")
         enhanced_html = base_html.replace(
             "</head>",
-            '  <link rel="stylesheet" href="/auto_tag_ui.css">\n  <link rel="stylesheet" href="/playback_stability.css">\n</head>',
+            '  <link rel="stylesheet" href="/auto_tag_ui.css?v=2.4.1">\n  <link rel="stylesheet" href="/playback_stability.css?v=2.4.1">\n</head>',
             1,
         ).replace(
             "</body>",
-            '  <script src="/auto_tag_ui.js"></script>\n  <script src="/playback_stability.js"></script>\n</body>',
+            '  <script src="/auto_tag_ui.js?v=2.4.1"></script>\n  <script src="/playback_stability.js?v=2.4.1"></script>\n</body>',
             1,
         ).encode("utf-8")
     except OSError:

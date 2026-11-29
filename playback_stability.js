@@ -136,25 +136,10 @@
   video.addEventListener('waiting', noteStall);
   video.addEventListener('stalled', noteStall);
 
-  async function cancelCompat(path) {
-    if (!path) return;
-    try {
-      await fetch('/api/compat/cancel', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({path}),
-        cache: 'no-store',
-        keepalive: true,
-      });
-    } catch {}
-  }
-
   viewer.addEventListener('close', () => {
-    const path = (pathNode.textContent || '').trim();
     resetWatchdog();
     viewer.classList.remove('lh-player-portrait','lh-player-landscape');
     stage.classList.remove('lh-stage-portrait');
-    cancelCompat(path);
     clearRecommendationHover();
   });
 

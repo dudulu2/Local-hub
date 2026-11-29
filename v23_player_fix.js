@@ -27,7 +27,7 @@
     if (!url.includes('/api/media/probe')) return nativeFetch(input, init);
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 6500);
     const upstream = init?.signal;
     if (upstream) {
       if (upstream.aborted) controller.abort();
@@ -49,7 +49,7 @@
       if ((video?.currentSrc || video?.src) && /正在分析媒体|正在分析/.test(title)) {
         notice?.classList.add('hidden');
       }
-    }, 3800);
+    }, 6800);
   }
   if (pathNode) {
     new MutationObserver(armDiagnosticsDeadline).observe(pathNode, {subtree:true,childList:true,characterData:true});
@@ -172,25 +172,15 @@
   function migrateLocalState(oldId, newId) {
     if (!oldId || !newId || oldId === newId) return;
     try {
-      const fav = JSON.parse(localStorage.getItem('localhub:favorites') || '[]');
-      localStorage.setItem('localhub:favorites', JSON.stringify([...new Set(fav.map(id => id === oldId ? newId : id))]));
-      const progress = JSON.parse(localStorage.getItem('localhub:progress') || '{}');
-      if (progress[oldId]) {
-        progress[newId] = progress[oldId];
-        delete progress[oldId];
-        localStorage.setItem('localhub:progress', JSON.stringify(progress));
-      }
-      const exposure = JSON.parse(localStorage.getItem('localhub:recommend-exposure') || '{}');
-      if (exposure[oldId]) {
-        exposure[newId] = exposure[oldId];
-        delete exposure[oldId];
-        localStorage.setItem('localhub:recommend-exposure', JSON.stringify(exposure));
-      }
+      const exposure=JSON.parse(localStorage.getItem('localhub:recommend-exposure')||'{}');
+      if(exposure[oldId]){exposure[newId]=exposure[oldId];delete exposure[oldId];localStorage.setItem('localhub:recommend-exposure',JSON.stringify(exposure));}
     } catch {}
+    window.localHubUserState?.refresh();
   }
 
   async function finishMove(path, folder, card) {
     try {
+      await window.localHubUserState?.flush();
       const data = await api('/api/manage', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action:'move', paths:[path], folder, create:false})

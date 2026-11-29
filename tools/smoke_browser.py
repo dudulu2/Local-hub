@@ -38,7 +38,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="localhub-browser-") as tmp:
         root = Path(tmp)
         try:
-            httpd, port = launcher.create_http_server(root)
+            httpd, port = launcher.create_http_server(root, preferred_port=0)
             thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             thread.start()
             assert launcher.wait_health(f"http://127.0.0.1:{port}", 5.0), "LocalHub HTTP health check failed"
@@ -48,6 +48,7 @@ def main() -> None:
                 "--headless=new",
                 "--disable-gpu",
                 "--disable-extensions",
+                "--no-proxy-server",
                 "--no-first-run",
                 "--no-default-browser-check",
                 f"--user-data-dir={profile}",

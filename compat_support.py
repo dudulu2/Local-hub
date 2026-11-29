@@ -17,6 +17,9 @@ import media_probe
 # multi-gigabyte or long legacy video can saturate the same disk that the browser
 # is reading from and make the tab look frozen. Users can still open these files
 # in their Windows-associated player (PotPlayer, VLC, etc.).
+CACHE_MAX_BYTES = 8_000_000_000
+CACHE_MAX_AGE = 30 * 24 * 3600
+CACHE_VERSION = "2"
 LARGE_TS_BYTES = 1_500_000_000
 LARGE_TS_DURATION = 3600.0
 LARGE_LEGACY_BYTES = 1_000_000_000
@@ -27,11 +30,35 @@ LEGACY_TIMELINE_EXTS = {".avi", ".mpg", ".mpeg", ".ts"}
 
 
 def cleanup_root(root: Path) -> None:
+    """Keep completed conversions; remove interrupted jobs and bound disk use."""
     folder = root / ".localhub" / "compat"
-    try:
-        shutil.rmtree(folder, ignore_errors=True)
-    except OSError:
-        pass
+    if not folder.is_dir():
+        return
+    now = time.time()
+    completed = []
+    for path in folder.glob("*.mp4"):
+        try:
+            if path.name.endswith(".part.mp4"):
+                path.unlink(missing_ok=True)
+                continue
+            stat = path.stat()
+            if now - stat.st_mtime > CACHE_MAX_AGE:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".json").unlink(missing_ok=True)
+            else:
+                completed.append((stat.st_mtime, stat.st_size, path))
+        except OSError:
+            pass
+    total = sum(size for _, size, _ in completed)
+    for _, size, path in sorted(completed):
+        if total <= CACHE_MAX_BYTES:
+            break
+        try:
+            path.unlink(missing_ok=True)
+            path.with_suffix(".json").unlink(missing_ok=True)
+            total -= size
+        except OSError:
+            pass
 
 
 def _terminate_process(process: subprocess.Popen | None) -> None:
@@ -61,6 +88,8 @@ class CompatJob:
     started_at: float = field(default_factory=time.time)
     finished_at: float = 0.0
     cancelled: bool = False
+    force: bool = False
+    blocked: bool = False
     process: subprocess.Popen | None = field(default=None, repr=False, compare=False)
 
     def public(self) -> dict:
@@ -70,6 +99,7 @@ class CompatJob:
             "progress": round(max(0.0, min(100.0, self.progress)), 1),
             "mode": self.mode,
             "error": self.error,
+            "blocked": self.blocked,
             "duration": self.duration,
             "url": f"/api/compat/file?id={urllib.parse.quote(self.job_id)}" if self.status == "ready" else None,
         }
@@ -85,9 +115,9 @@ class CompatManager:
         # CPU and an I/O safety limit.
         self.worker = threading.BoundedSemaphore(1)
 
-    def _job_id(self, source: Path) -> str:
+    def _job_id(self, source: Path, mode: str = "transcode") -> str:
         stat = source.stat()
-        raw = f"{source}|{stat.st_size}|{stat.st_mtime_ns}".encode("utf-8", "surrogatepass")
+        raw = f"{CACHE_VERSION}|{source}|{stat.st_size}|{stat.st_mtime_ns}|{mode}".encode("utf-8", "surrogatepass")
         return hashlib.sha256(raw).hexdigest()[:24]
 
     @staticmethod
@@ -101,9 +131,11 @@ class CompatManager:
 
         if not probe.get("ok"):
             return "媒体信息无法可靠读取，LocalHub 不会自动启动未知长度的兼容任务；请优先使用系统播放器。"
-        if ext == ".ts" and (size >= LARGE_TS_BYTES or duration >= LARGE_TS_DURATION):
+        if mode == "transcode" and duration <= 0:
+            return "媒体时长未知，自动转码已暂停，请手动确认或使用系统播放器。"
+        if mode == "transcode" and ext == ".ts" and (size >= LARGE_TS_BYTES or duration >= LARGE_TS_DURATION):
             return "大型 TS 默认不自动兼容处理，避免长时间占用磁盘并卡住网页；请优先使用系统播放器。"
-        if ext in LEGACY_TIMELINE_EXTS and (size >= LARGE_LEGACY_BYTES or duration >= LARGE_LEGACY_DURATION):
+        if mode == "transcode" and ext in LEGACY_TIMELINE_EXTS and (size >= LARGE_LEGACY_BYTES or duration >= LARGE_LEGACY_DURATION):
             return "这个传统格式视频较大或较长，需要重建时间轴并转码；LocalHub 已阻止自动处理，请优先使用系统播放器。"
         if mode == "transcode" and (size >= LARGE_TRANSCODE_BYTES or duration >= LARGE_TRANSCODE_DURATION):
             return "这个视频需要整段重建时间轴/转码且文件较大，LocalHub 已阻止自动转码以保护播放性能；请优先使用系统播放器。"
@@ -114,27 +146,42 @@ class CompatManager:
         mode = requested_mode if requested_mode in {"remux", "transcode"} else probe.get("compatMode", "transcode")
         if mode not in {"remux", "transcode"}:
             mode = "transcode"
-        # Never allow a caller to downgrade a known timestamp-risk legacy file to
-        # stream-copy. Copying H.264 out of AVI/MPG/TS can preserve bad DTS/PTS.
-        if source.suffix.lower() in LEGACY_TIMELINE_EXTS or probe.get("timelineRisk"):
+        # Only H.264 is a guaranteed video stream-copy candidate here.
+        # TS may have timestamp anomalies: validate the resulting MP4 before use.
+        if mode == "remux" and (probe.get("videoCodec") != "h264" or source.suffix.lower() in {".avi", ".mpg", ".mpeg"}):
             mode = "transcode"
-        job_id = self._job_id(source)
+        job_id = self._job_id(source, mode)
         self.folder.mkdir(parents=True, exist_ok=True)
         output = self.folder / f"{job_id}.mp4"
 
         with self.lock:
             existing = self.jobs.get(job_id)
-            if existing and existing.status in {"queued", "working", "ready"}:
+            if existing and (existing.status in {"queued", "working"} or (existing.status == "ready" and existing.output.is_file())):
                 return existing.public()
 
-            blocked = "" if force else self._auto_block_reason(source, probe, mode)
-            job = CompatJob(job_id=job_id, source=source, output=output, mode=mode, duration=probe.get("duration"))
+            job = CompatJob(job_id=job_id, source=source, output=output, mode=mode, duration=probe.get("duration"), force=force)
             self.jobs[job_id] = job
+            cache_info = {}
+            try:
+                cache_info = json.loads(output.with_suffix(".json").read_text("utf-8"))
+            except (OSError, ValueError):
+                pass
+            if output.is_file() and output.stat().st_size > 1024 and cache_info.get("mode") in {"remux", "transcode"}:
+                job.mode = cache_info["mode"]
+                job.status, job.progress = "ready", 100.0
+                job.finished_at = time.time()
+                try:
+                    os.utime(output, None)
+                except OSError:
+                    pass
+                return job.public()
+            blocked = "" if force else self._auto_block_reason(source, probe, mode)
             if blocked:
                 # Use the normal error state so the existing browser poller stops
                 # immediately instead of spinning forever on a new status value.
                 job.status = "error"
                 job.error = blocked
+                job.blocked = True
                 job.finished_at = time.time()
                 return job.public()
 
@@ -187,10 +234,20 @@ class CompatManager:
             try:
                 part.unlink(missing_ok=True)
                 job.output.unlink(missing_ok=True)
+                job.output.with_suffix(".json").unlink(missing_ok=True)
             except OSError:
                 pass
 
             ok = self._execute(job, probe, part, job.mode)
+            if ok and job.mode == "remux" and not job.cancelled:
+                # A successful mux alone does not guarantee a usable timeline.
+                result = media_probe.probe_media(part, timeout=8.0, wait_timeout=2.0)
+                expected = float(probe.get("duration") or 0)
+                actual = float(result.get("duration") or 0)
+                severe = any(any(word in reason for word in ("DTS", "无效时间戳", "跳变", "损坏")) for reason in result.get("riskReasons", []))
+                if not result.get("ok") or actual <= 0 or severe or (expected > 0 and abs(actual-expected)>max(5, expected*0.1)):
+                    ok = False
+                    job.error = "兼容封装后的时间轴验证失败"
             if not ok and not job.cancelled and job.mode == "remux":
                 job.mode = "transcode"
                 job.progress = 0.0
@@ -200,10 +257,12 @@ class CompatManager:
                     pass
                 # A failed remux of a large source must not silently escalate to
                 # a multi-hour transcode.
-                block = self._auto_block_reason(job.source, probe, "transcode")
+                block = "" if job.force else self._auto_block_reason(job.source, probe, "transcode")
                 if block:
                     job.error = block
+                    job.blocked = True
                 else:
+                    job.error = ""
                     ok = self._execute(job, probe, part, "transcode")
 
             if job.cancelled:
@@ -216,7 +275,17 @@ class CompatManager:
             if ok:
                 try:
                     os.replace(part, job.output)
+                    # Atomic publication of the cache descriptor; old/partial files
+                    # without one are not trusted as completed conversions.
+                    info = job.output.with_suffix(".json")
+                    try:
+                        temp_info = info.with_suffix(".tmp")
+                        temp_info.write_text(json.dumps({"mode": job.mode}), "utf-8")
+                        os.replace(temp_info, info)
+                    except OSError:
+                        pass
                     job.status = "ready"
+                    job.error = ""
                     job.progress = 100.0
                     job.finished_at = time.time()
                 except OSError as exc:
@@ -359,7 +428,7 @@ def install(server_module) -> None:
                         result = manager.start(
                             media,
                             str(payload.get("mode", "")) or None,
-                            force=bool(payload.get("force", False)),
+                            force=payload.get("force") is True,
                         )
                         return self._send_json({"ok": True, "job": result})
                     except (ValueError, FileNotFoundError) as exc:

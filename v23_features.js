@@ -149,11 +149,10 @@
   function migrateLocalState(oldId,newId) {
     if (!oldId || !newId || oldId === newId) return;
     try {
-      const fav = JSON.parse(localStorage.getItem('localhub:favorites') || '[]');
-      localStorage.setItem('localhub:favorites',JSON.stringify([...new Set(fav.map(id=>id===oldId?newId:id))]));
-      const progress = JSON.parse(localStorage.getItem('localhub:progress') || '{}');
-      if (progress[oldId]) { progress[newId]=progress[oldId]; delete progress[oldId]; localStorage.setItem('localhub:progress',JSON.stringify(progress)); }
+      const exposure=JSON.parse(localStorage.getItem('localhub:recommend-exposure')||'{}');
+      if(exposure[oldId]){exposure[newId]=exposure[oldId];delete exposure[oldId];localStorage.setItem('localhub:recommend-exposure',JSON.stringify(exposure));}
     } catch {}
+    window.localHubUserState?.refresh();
   }
 
   function clearDragVisuals() {
@@ -166,6 +165,7 @@
   async function finishMove(path,folder) {
     if (sourceFolder(path) === folder) { toast('已经在这个分类里'); return; }
     try {
+      await window.localHubUserState?.flush();
       const data = await api('/api/manage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'move',paths:[path],folder,create:false})});
       const moved = data.moved?.[0]; if (!moved) throw new Error('移动失败');
       migrateLocalState(path,moved.new);
@@ -233,7 +233,7 @@
 
   function historyRows() {
     try {
-      const progress=JSON.parse(localStorage.getItem('localhub:progress')||'{}');
+      const progress=window.localHubUserState?.progress()||{};
       return Object.entries(progress).map(([id,row])=>({id,at:Number(row?.at)||0})).filter(x=>x.at).sort((a,b)=>b.at-a.at).slice(0,240);
     } catch { return []; }
   }

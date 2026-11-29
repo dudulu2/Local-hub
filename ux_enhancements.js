@@ -153,14 +153,12 @@
   }
 
   function migrateLocalKey(oldId,newId,currentTime,duration) {
+    if (!oldId || !newId || oldId === newId) return;
     try {
-      const fav=JSON.parse(localStorage.getItem('localhub:favorites')||'[]');
-      const next=fav.map(x=>x===oldId?newId:x);localStorage.setItem('localhub:favorites',JSON.stringify([...new Set(next)]));
-      const progress=JSON.parse(localStorage.getItem('localhub:progress')||'{}');
-      const existing=progress[oldId]||{};delete progress[oldId];
-      progress[newId]={...existing,time:Number(currentTime)||existing.time||0,duration:Number(duration)||existing.duration||0,at:Date.now()};
-      localStorage.setItem('localhub:progress',JSON.stringify(progress));
+      const exposure=JSON.parse(localStorage.getItem('localhub:recommend-exposure')||'{}');
+      if(exposure[oldId]){exposure[newId]=exposure[oldId];delete exposure[oldId];localStorage.setItem('localhub:recommend-exposure',JSON.stringify(exposure));}
     } catch {}
+    window.localHubUserState?.refresh();
     const meta=metaCache.get(oldId);if(meta){metaCache.delete(oldId);metaCache.set(newId,meta);}if(ratingCache.has(oldId)){const v=ratingCache.get(oldId);ratingCache.delete(oldId);ratingCache.set(newId,v);}
   }
 
@@ -197,46 +195,14 @@
       if(e.key==='Escape'){e.preventDefault();cancel();return;}
       if(e.key!=='Enter')return;e.preventDefault();const nextStem=input.value.trim();if(!nextStem||nextStem===stem){cancel();return;}
       renameBusy=true;input.disabled=true;const time=video.currentTime||0,duration=Number.isFinite(video.duration)?video.duration:0,wasPaused=video.paused;
-      video.pause();video.removeAttribute('src');video.load();
       try{
+        await window.localHubUserState?.flush();
+        video.pause();video.removeAttribute('src');video.load();
         const d=await manage({action:'rename',path,stem:nextStem});const moved=d.moved?.[0];if(!moved)throw new Error('改名失败');
         migrateLocalKey(path,moved.new,time,duration);cancel();toast('已改名');await reopenRenamed(moved.new,wasPaused,time);
       }catch(err){toast(err.message);input.disabled=false;}
       finally{renameBusy=false;}
     });
-  }
-
-  function requestAutoCompat(reason='') {
-    const viewer=$('#viewer'),video=$('#videoPlayer'),btn=$('#compatBtn'),mode=$('#playMode');
-    if(!viewer?.open||!video||!btn||btn.disabled||autoCompatBusy)return;
-    if(mode?.classList.contains('compat')||/兼容/.test(mode?.textContent||''))return;
-    autoCompatBusy=true;
-    $('#playerNotice')?.classList.add('hidden');
-    toast(reason ? `自动切换兼容播放：${reason}` : '正在自动切换兼容播放');
-    btn.click();setTimeout(()=>{autoCompatBusy=false;},1800);
-  }
-
-  function watchPlayerNotice() {
-    const notice=$('#playerNotice'),title=$('#playerNoticeTitle');if(!notice||!title)return;
-    const inspect=()=>{
-      if(notice.classList.contains('hidden'))return;const t=title.textContent||'';
-      if(/无法稳定拖动|视频轨道没有正常显示|原生播放失败/.test(t)){notice.classList.add('hidden');requestAutoCompat(t);return;}
-      if(/当前格式可能需要兼容播放|正在分析媒体/.test(t)){notice.classList.add('hidden');return;}
-    };
-    new MutationObserver(inspect).observe(notice,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});inspect();
-  }
-
-  function installBlackFrameWatch() {
-    const video=$('#videoPlayer');if(!video)return;
-    video.addEventListener('play',()=>{
-      clearTimeout(blackFrameTimer);const start=video.currentTime||0;
-      blackFrameTimer=setTimeout(()=>{
-        if(!$('#viewer')?.open||video.paused)return;
-        if((video.currentTime||0)>start+1.2 && (!video.videoWidth||!video.videoHeight)) requestAutoCompat('检测到黑屏');
-      },2300);
-    });
-    video.addEventListener('error',()=>requestAutoCompat('浏览器解码失败'));
-    video.addEventListener('loadeddata',()=>{if(!video.videoWidth||!video.videoHeight)setTimeout(()=>{if(video.currentTime>0&&!video.videoWidth)requestAutoCompat('视频轨未输出');},1500);});
   }
 
   document.addEventListener('click',e=>{
@@ -257,5 +223,5 @@
   },true);
 
   new MutationObserver(()=>decorateAll()).observe(document.body,{subtree:true,childList:true});
-  watchPlayerNotice();installBlackFrameWatch();decorateAll();
+  decorateAll();
 })();

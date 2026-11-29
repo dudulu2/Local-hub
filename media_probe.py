@@ -148,8 +148,6 @@ def _timeline_risks(
     for pattern, label in _TIMELINE_WARNING_PATTERNS:
         if pattern.search(text) and label not in risks:
             risks.append(label)
-    if ext in _LEGACY_TIMELINE_EXTS and "传统容器时间轴需整理" not in risks:
-        risks.append("传统容器时间轴需整理")
     return risks
 
 
@@ -169,29 +167,26 @@ def _strategy(
 
     native_audio = not audio or audio in {"aac", "mp3", "opus", "vorbis", "flac"}
 
-    if ext in _LEGACY_TIMELINE_EXTS:
-        return "compat", "transcode", "传统视频容器先重建时间轴并转换为浏览器稳定格式"
-
+    # Container support and codec support are separate decisions. Missing
+    # diagnostic metadata alone is not proof of a broken playback timeline.
     if ext in {".mp4", ".m4v"} and video == "h264" and native_audio:
-        if timeline_risk:
-            return "compat", "transcode", "MP4 编码可用，但媒体时间轴信息不完整，先重建时间戳再播放"
-        return "native", "remux", "H.264 MP4 且时间轴信息完整，可由浏览器直接播放"
+        return ("conditional" if timeline_risk else "native"), "remux", "H.264 MP4 优先尝试原生播放，必要时兼容封装"
     if ext == ".webm" and video in {"vp8", "vp9", "av1"} and native_audio:
-        if timeline_risk:
-            return "compat", "transcode", "WebM 时间轴信息不完整，先生成稳定兼容版本"
-        return "native", "transcode", "WebM 编码与时间轴信息适合浏览器直接播放"
+        return ("conditional" if timeline_risk else "native"), "transcode", "WebM 优先尝试原生播放"
     if ext == ".mov" and video == "h264":
-        if timeline_risk:
-            return "compat", "transcode", "MOV 时间轴信息异常，重编码比单纯换容器更可靠"
-        return "conditional", "remux", "MOV/H.264 通常能播，但部分文件索引会影响时间轴"
+        return "conditional", "remux", "MOV/H.264 优先原生播放，必要时重新封装"
+    if ext == ".ts" and video == "h264":
+        return "compat", "remux", "TS/H.264 优先无损封装，必要时再转码"
+    if ext in {".avi", ".mpg", ".mpeg"}:
+        return "compat", "transcode", "传统容器需要重建播放时间轴"
     if video in {"hevc", "h265"}:
-        return "conditional", "transcode", "HEVC 是否能直接播放取决于 Windows 与浏览器解码器"
+        if ext == ".ts":
+            return "compat", "transcode", "TS/HEVC 需要浏览器兼容转换"
+        return "conditional", "transcode", "HEVC 播放取决于浏览器及系统解码能力"
     if video == "h264":
-        if timeline_risk:
-            return "compat", "transcode", "H.264 流存在时间轴风险，需要重建时间戳"
-        return "compat", "remux", "视频编码可用，但当前容器更适合先无损封装为 MP4"
+        return "compat", "remux", "视频编码兼容，优先封装为 MP4"
     if video in {"vp8", "vp9", "av1"} and ext not in {".webm", ".mp4", ".m4v"}:
-        return "compat", "transcode", "当前容器不适合浏览器直接播放"
+        return "compat", "transcode", "当前封装需要兼容处理"
     return "compat", "transcode", f"{video_codec or '未知编码'} 建议转换为 H.264/AAC 后播放"
 
 

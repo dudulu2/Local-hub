@@ -208,17 +208,12 @@
   function migrateLocalState(oldId, newId) {
     if (!oldId || !newId || oldId === newId) return;
     try {
-      const fav = JSON.parse(localStorage.getItem('localhub:favorites') || '[]');
-      const mapped = fav.map(id => id === oldId ? newId : id);
-      localStorage.setItem('localhub:favorites', JSON.stringify([...new Set(mapped)]));
-      const progress = JSON.parse(localStorage.getItem('localhub:progress') || '{}');
-      if (progress[oldId]) {
-        progress[newId] = progress[oldId];
-        delete progress[oldId];
-        localStorage.setItem('localhub:progress', JSON.stringify(progress));
-      }
+      const exposure=JSON.parse(localStorage.getItem('localhub:recommend-exposure')||'{}');
+      if(exposure[oldId]){exposure[newId]=exposure[oldId];delete exposure[oldId];localStorage.setItem('localhub:recommend-exposure',JSON.stringify(exposure));}
     } catch {}
+    window.localHubUserState?.refresh();
   }
+
 
   async function waitForRescan(btn) {
     const deadline = Date.now() + 20000;
@@ -271,6 +266,7 @@
     document.body.classList.add('move-busy');
     updateGuide(`正在移动 ${fileName(path)}…`);
     try {
+      await window.localHubUserState?.flush();
       const d = await api('/api/manage', {
         method:'POST',
         headers:{'Content-Type':'application/json'},

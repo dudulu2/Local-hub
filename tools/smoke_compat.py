@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import hashlib
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,17 @@ def main() -> None:
         make_video(exe, legacy, "mpeg2video")
         make_video(exe, mov, "libx264")
         make_video(exe, portrait, "libx264", size="180x320")
+        ts = root / "avc.ts"
+        legacy_ts = root / "mpeg2.ts"
+        # Include AAC and an actual TS muxer, not a renamed MP4.
+        command = [exe,"-hide_banner","-loglevel","error","-nostdin","-y",
+                   "-f","lavfi","-i","testsrc2=size=320x180:rate=25",
+                   "-f","lavfi","-i","sine=frequency=440:sample_rate=48000",
+                   "-t","4","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-f","mpegts",str(ts)]
+        subprocess.run(command,check=True,timeout=30)
+        make_video(exe,legacy_ts,"mpeg2video",["-f","mpegts"])
+        assert media_probe.probe_media(ts)["compatMode"] == "remux"
+        assert media_probe.probe_media(legacy_ts)["compatMode"] == "transcode"
 
         p_native = media_probe.probe_media(native)
         p_legacy = media_probe.probe_media(legacy)
@@ -85,6 +98,25 @@ def main() -> None:
         assert portrait_out and portrait_out.exists()
         portrait_probe = media_probe.probe_media(portrait_out)
         assert portrait_probe["displayWidth"] == 180 and portrait_probe["displayHeight"] == 320, portrait_probe
+
+        original = hashlib.sha256(ts.read_bytes()).digest()
+        result_ts = wait_job(manager,manager.start(ts)["id"])
+        assert result_ts["status"] == "ready" and result_ts["mode"] == "remux", result_ts
+        ts_output = manager.output_for(result_ts["id"])
+        assert ts_output and media_probe.probe_media(ts_output)["videoCodec"] == "h264"
+        assert media_probe.probe_media(ts_output)["audioCodec"] == "aac"
+        assert hashlib.sha256(ts.read_bytes()).digest() == original
+        compat_support.cleanup_root(root)
+        restarted = compat_support.CompatManager(root)
+        cached = restarted.start(ts)
+        assert cached["status"] == "ready" and cached["mode"] == "remux", cached
+        # Force uses the same real transcoding path, but only with explicit opt-in.
+        with patch.object(compat_support,"LARGE_LEGACY_BYTES",1), patch.object(compat_support,"LARGE_TS_BYTES",1):
+            blocked = manager.start(legacy_ts)
+            assert blocked["status"] == "error" and blocked["blocked"], blocked
+            forced = wait_job(manager,manager.start(legacy_ts,force=True)["id"])
+            assert forced["status"] == "ready" and forced["mode"] == "transcode", forced
+        print("TS H.264/AAC remux, MPEG-2 transcode, manual force, persistent cache: passed")
 
     print("compatibility playback smoke test passed")
 
