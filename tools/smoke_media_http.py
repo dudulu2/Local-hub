@@ -43,7 +43,10 @@ def seed_cache(manager, source, mode, body, *, actual_mode=None, duration=12.5):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="localhub-http-", ignore_cleanup_errors=True) as tmp:
-        root = Path(tmp)
+        # Windows runners can expose TEMP through an 8.3 alias (RUNNER~1).
+        # Production MediaStore resolves the root before constructing cache keys;
+        # seed the fixture from that same canonical path, not the temporary alias.
+        root = Path(tmp).resolve()
         media = root / "sample.mp4"
         body = bytes(range(256)) * 32
         media.write_bytes(body)
