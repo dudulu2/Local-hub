@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+from email.utils import formatdate
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,7 +34,7 @@ STATIC_FILES = {
 VIDEO_EXTS = {".mp4", ".webm", ".m4v", ".mov", ".mkv", ".avi", ".ogv", ".mpeg", ".mpg", ".ts"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".svg"}
 IGNORED_DIRS = {".git", ".localhub", "__pycache__", "node_modules", ".idea", ".vscode"}
-RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)$")
+RANGE_RE = re.compile(r"bytes=([0-9]*)-([0-9]*)$", re.IGNORECASE)
 INVALID_WINDOWS_CHARS = set('<>:"/\\|?*')
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
 MAX_BODY = 256 * 1024
@@ -480,44 +481,74 @@ def make_handler(store: MediaStore):
             self.wfile.write(raw)
 
         def _serve_media(self, file_path: Path, head_only: bool = False):
+            # Take size, validators and bytes from the same open file. Replacing
+            # a file between stat() and open() must not splice two media versions.
             try:
-                total = file_path.stat().st_size
+                source = file_path.open("rb")
             except OSError:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            content_type = {".ts":"video/mp2t",".mp4":"video/mp4",".m4v":"video/mp4"}.get(file_path.suffix.lower()) or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-            range_header = self.headers.get("Range", "").strip()
-            start, end = 0, max(0, total - 1)
-            status = HTTPStatus.OK
-            extra = {"Accept-Ranges": "bytes"}
-
-            if range_header:
-                match = RANGE_RE.fullmatch(range_header)
-                if not match:
-                    self.send_error(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+            with source:
+                stat = os.fstat(source.fileno())
+                total = stat.st_size
+                content_type = {".ts":"video/mp2t",".mp4":"video/mp4",".m4v":"video/mp4"}.get(file_path.suffix.lower()) or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+                etag = f'"{stat.st_dev:x}-{stat.st_ino:x}-{total:x}-{stat.st_mtime_ns:x}"'
+                modified = formatdate(stat.st_mtime, usegmt=True)
+                extra = {
+                    "Accept-Ranges": "bytes",
+                    "ETag": etag,
+                    "Last-Modified": modified,
+                    # Browser caching remains available, but a changed original
+                    # must be revalidated instead of reused for another hour.
+                    "Cache-Control": "private, no-cache",
+                }
+                tags = [tag.strip().removeprefix("W/") for tag in self.headers.get("If-None-Match", "").split(",")]
+                if "*" in tags or etag in tags:
+                    self._headers(HTTPStatus.NOT_MODIFIED, content_type, extra=extra)
                     return
-                start_text, end_text = match.groups()
-                if start_text:
-                    start = int(start_text)
-                    end = int(end_text) if end_text else end
-                elif end_text:
-                    suffix = int(end_text)
-                    start = max(0, total - suffix)
-                if start >= total or start > end:
-                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                    self.send_header("Content-Range", f"bytes */{total}")
-                    self.end_headers()
-                    return
-                end = min(end, total - 1)
-                status = HTTPStatus.PARTIAL_CONTENT
-                extra["Content-Range"] = f"bytes {start}-{end}/{total}"
 
-            length = max(0, end - start + 1)
-            self._headers(status, content_type, length, extra)
-            if head_only:
-                return
-            try:
-                with file_path.open("rb") as source:
+                # Range only applies to GET. Unsupported units/multiple ranges
+                # can safely fall back to the complete representation (RFC 9110).
+                range_header = "" if head_only else self.headers.get("Range", "").strip()
+                if_range = self.headers.get("If-Range", "").strip()
+                # Last-Modified has only second precision and external editors can
+                # change a local file twice in that second. Treat date validators
+                # as weak; only our precise entity tag can authorize recombination.
+                if if_range and if_range != etag:
+                    range_header = ""
+                if range_header and (not range_header.lower().startswith("bytes=") or "," in range_header):
+                    range_header = ""
+                start, end = 0, total - 1
+                status = HTTPStatus.OK
+                if range_header:
+                    match = RANGE_RE.fullmatch(range_header)
+                    try:
+                        if not match or not any(match.groups()):
+                            raise ValueError("invalid range")
+                        start_text, end_text = match.groups()
+                        if start_text:
+                            start = int(start_text)
+                            end = int(end_text) if end_text else total - 1
+                        else:
+                            suffix = int(end_text)
+                            if suffix <= 0:
+                                raise ValueError("empty suffix")
+                            start = max(0, total - suffix)
+                        if start >= total or start > end:
+                            raise ValueError("unsatisfiable range")
+                    except ValueError:
+                        extra["Content-Range"] = f"bytes */{total}"
+                        self._headers(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, content_type, 0, extra)
+                        return
+                    end = min(end, total - 1)
+                    status = HTTPStatus.PARTIAL_CONTENT
+                    extra["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+                length = max(0, end - start + 1)
+                self._headers(status, content_type, length, extra)
+                if head_only:
+                    return
+                try:
                     source.seek(start)
                     remaining = length
                     while remaining > 0:
@@ -526,8 +557,9 @@ def make_handler(store: MediaStore):
                             break
                         self.wfile.write(chunk)
                         remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    # Seeking commonly cancels an earlier in-flight range.
+                    pass
 
         def do_HEAD(self):
             parsed = urllib.parse.urlsplit(self.path)

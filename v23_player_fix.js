@@ -4,9 +4,6 @@
   const $ = s => document.querySelector(s);
   const $$ = s => [...document.querySelectorAll(s)];
   const video = $('#videoPlayer');
-  const seekBar = $('#seekBar');
-  const currentTime = $('#currentTime');
-  const durationTime = $('#durationTime');
   const viewer = $('#viewer');
   const compatBtn = $('#compatBtn');
   const notice = $('#playerNotice');
@@ -16,7 +13,7 @@
   const pathNode = $('#viewerPath');
   const toastNode = $('#toast');
 
-  document.documentElement.dataset.interactionFix = '2.4-probe-failfast';
+  document.documentElement.dataset.interactionFix = '2.4.2-unified-timeline';
 
   // Media diagnostics are useful, but they are never allowed to hold the player
   // hostage. smart_ui calls the global fetch binding at request time, so this
@@ -265,147 +262,7 @@
     }
   }, true);
 
-  // -----------------------------------------------------------------------
-  // Timeline scrubbing: UI-only while dragging, exactly one real seek on commit.
-  // Failure is surfaced to the user; it NEVER starts hidden transcoding.
-  // -----------------------------------------------------------------------
-  if (!video || !seekBar || !currentTime) return;
-
-  let scrubbing = false;
-  let scrubValue = Number(seekBar.value) || 0;
-  let seekGeneration = 0;
-  let seekCleanup = null;
-  let lastCommitAt = 0;
-  let lastCommitTarget = -1;
-
-  function parseClock(text) {
-    const parts = String(text || '').trim().split(':').map(Number);
-    if (!parts.length || parts.some(v => !Number.isFinite(v))) return 0;
-    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    if (parts.length === 2) return parts[0] * 60 + parts[1];
-    return parts[0] || 0;
-  }
-
-  function mediaDuration() {
-    if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
-    return parseClock(durationTime?.textContent);
-  }
-
-  function formatClock(sec) {
-    sec = Math.max(0, Number(sec) || 0);
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = Math.floor(sec % 60);
-    return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${m}:${String(s).padStart(2,'0')}`;
-  }
-
-  function scrubTarget() {
-    const duration = mediaDuration();
-    return duration > 0 ? duration * Math.max(0, Math.min(1000, scrubValue)) / 1000 : 0;
-  }
-
-  function paintScrubPreview() {
-    currentTime.textContent = formatClock(scrubTarget());
-  }
-
-  function cancelSeekMonitor() {
-    seekGeneration++;
-    if (seekCleanup) { seekCleanup(); seekCleanup = null; }
-  }
-
-  function recommendCompat(reason) {
-    if (!viewer?.open) return;
-    compatBtn?.classList.add('recommended');
-    if (noticeTitle) noticeTitle.textContent = '当前文件定位不稳定';
-    if (noticeText) noticeText.textContent = `${reason}。可以手动选择“兼容播放”或系统播放器。`;
-    notice?.classList.remove('hidden');
-    toast('当前视频定位不稳定');
-  }
-
-  function monitorSeek(target) {
-    cancelSeekMonitor();
-    const generation = seekGeneration;
-    const duration = mediaDuration();
-    const tolerance = Math.max(2, Math.min(8, duration * 0.004));
-    let timer = null;
-    const cleanup = () => {
-      if (timer) clearTimeout(timer);
-      video.removeEventListener('seeked', onSeeked);
-      video.removeEventListener('error', onError);
-    };
-    const onSeeked = () => {
-      if (generation !== seekGeneration) return cleanup();
-      const delta = Math.abs((video.currentTime || 0) - target);
-      cleanup(); seekCleanup = null;
-      if (delta > tolerance) recommendCompat('浏览器实际定位位置与目标偏差较大');
-    };
-    const onError = () => {
-      if (generation !== seekGeneration) return cleanup();
-      cleanup(); seekCleanup = null;
-      recommendCompat('浏览器在定位时发生解码错误');
-    };
-    video.addEventListener('seeked', onSeeked);
-    video.addEventListener('error', onError);
-    timer = setTimeout(() => {
-      if (generation !== seekGeneration) return;
-      const stillStuck = video.seeking || (video.readyState < 2 && !video.paused);
-      cleanup(); seekCleanup = null;
-      if (stillStuck) recommendCompat('浏览器定位超过 8 秒仍未完成');
-    }, 8000);
-    seekCleanup = cleanup;
-  }
-
-  function commitSeek() {
-    const duration = mediaDuration();
-    if (!(duration > 0)) { scrubbing = false; return; }
-    const target = scrubTarget();
-    const now = performance.now();
-    scrubbing = false;
-    if (Math.abs(target - lastCommitTarget) < 0.05 && now - lastCommitAt < 300) return;
-    lastCommitTarget = target;
-    lastCommitAt = now;
-    try {
-      video.currentTime = target;
-      monitorSeek(target);
-    } catch {
-      recommendCompat('浏览器拒绝定位到这个时间点');
-    }
-  }
-
-  window.addEventListener('pointerdown', event => {
-    if (event.target !== seekBar) return;
-    event.stopPropagation();
-    scrubbing = true;
-    scrubValue = Number(seekBar.value) || 0;
-  }, true);
-
-  window.addEventListener('input', event => {
-    if (event.target !== seekBar) return;
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    scrubbing = true;
-    scrubValue = Number(seekBar.value) || 0;
-    paintScrubPreview();
-  }, true);
-
-  window.addEventListener('change', event => {
-    if (event.target !== seekBar) return;
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    scrubValue = Number(seekBar.value) || 0;
-    paintScrubPreview();
-    commitSeek();
-  }, true);
-
-  window.addEventListener('pointerup', event => {
-    if (event.target !== seekBar || !scrubbing) return;
-    setTimeout(() => { if (scrubbing) commitSeek(); }, 0);
-  }, true);
-
-  video.addEventListener('loadedmetadata', cancelSeekMonitor);
-  viewer?.addEventListener('close', () => {
-    scrubbing = false;
-    cancelSeekMonitor();
-    cancelActiveDrag();
-  });
+  // smart_ui.js is the sole owner of the timeline, including drag previews,
+  // pointer capture, keyboard input and seek completion.
+  viewer?.addEventListener('close', cancelActiveDrag);
 })();

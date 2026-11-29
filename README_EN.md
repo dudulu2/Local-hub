@@ -10,7 +10,7 @@
 
 [中文](README.md) · [Standard EXE](../../releases/latest/download/LocalHub.exe) · [LocalHub with AI](../../releases/latest/download/LocalHub-with-AI.zip) · [Release notes](RELEASE_NOTES.md)
 
-[![Version](https://img.shields.io/badge/stable-2.4.1-f59e0b)](../../releases/latest)
+[![Version](https://img.shields.io/badge/stable-2.4.2-f59e0b)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-x64-222222)
 ![Local First](https://img.shields.io/badge/local--first-127.0.0.1-222222)
 ![AI Tag](https://img.shields.io/badge/AI%20Tag-local-222222)
@@ -23,7 +23,7 @@
 
 | Edition | Best for | Package |
 |---|---|---|
-| **LocalHub Standard** | Try the media library first and enable AI only when you want it | `LocalHub.exe`, about 75MB; the AI model can be downloaded later |
+| **LocalHub Standard** | Try the media library first and enable AI only when you want it | `LocalHub.exe`, about 86MB; the AI model can be downloaded later |
 | **LocalHub with AI** | Download everything once and use the local AI model without a second model download | `LocalHub-with-AI.zip`, containing LocalHub plus the ~206MB SigLIP INT8 local model |
 
 **Using LocalHub with AI:** extract the ZIP and double-click `LocalHub with AI.cmd`. On first launch, the bundled model is copied to the current Windows user's LocalHub model directory. Future launches can use the model without downloading it again.
@@ -55,7 +55,7 @@ covers · tags · search · favorites · continue watching · local recommendati
 | 🎞️ | **Private media wall** | Browse videos, images and image folders visually instead of hunting through filenames |
 | #️⃣ | **Tags & categories** | Aggregate tags by frequency, filter the library, and edit tags whenever you want |
 | ✨ | **Local recommendations** | Rediscover media from local metadata and content relationships |
-| ▶️ | **Player** | Resume playback, speed control, volume, fullscreen, system player and compatibility handling |
+| ▶️ | **Player** | Resume playback, stable seeking, rotation, speed control, volume, fullscreen and reusable compatibility files |
 | 📁 | **Organize while browsing** | Rename, move, favorite and rate media directly from the library |
 | 🖼️ | **Images / image-folder reader** | Treat image directories as readable packs, including long pages and comic-style content |
 | 🔎 | **Search** | Search filenames, folders and tags together |
@@ -80,7 +80,8 @@ The AI Tag workflow is designed to stay local:
 
 On the playback page you can:
 
-- watch and resume a video;
+- watch and resume a video, with pointer and keyboard seeking;
+- rotate the view with the toolbar or R / Shift+R;
 - review or edit tags;
 - favorite it;
 - open organization controls;

@@ -10,7 +10,7 @@
 
 [English](README_EN.md) · [标准版 EXE](../../releases/latest/download/LocalHub.exe) · [LocalHub with AI](../../releases/latest/download/LocalHub-with-AI.zip) · [发行说明](RELEASE_NOTES.md)
 
-[![Version](https://img.shields.io/badge/stable-2.4.1-f59e0b)](../../releases/latest)
+[![Version](https://img.shields.io/badge/stable-2.4.2-f59e0b)](../../releases/latest)
 ![Windows](https://img.shields.io/badge/Windows-x64-222222)
 ![Local First](https://img.shields.io/badge/local--first-127.0.0.1-222222)
 ![AI Tag](https://img.shields.io/badge/AI%20Tag-local-222222)
@@ -23,7 +23,7 @@
 
 | 版本 | 适合谁 | 内容 |
 |---|---|---|
-| **LocalHub 标准版** | 想先体验媒体库，之后再按需启用 AI | `LocalHub.exe`，约 75MB；AI 模型可在需要时再下载 |
+| **LocalHub 标准版** | 想先体验媒体库，之后再按需启用 AI | `LocalHub.exe`，约 86MB；AI 模型可在需要时再下载 |
 | **LocalHub with AI** | 想一次下载好，之后直接在本机使用 AI | `LocalHub-with-AI.zip`，包含 LocalHub 和约 206MB 的 SigLIP INT8 本地模型 |
 
 **LocalHub with AI 使用方式：** 解压 ZIP 后，双击 `LocalHub with AI.cmd`。第一次启动会把随包附带的模型复制到当前 Windows 用户的 LocalHub 本地模型目录，之后不需要再次下载模型。
@@ -60,7 +60,7 @@ LocalHub
 | 🎞️ | **私人媒体墙** | 视频、图片和图包用封面浏览，不再对着一串文件名找内容 |
 | #️⃣ | **Tag / 分类** | 标签按出现频率聚合，可筛选、补充、删除和继续整理 |
 | ✨ | **本地推荐** | 根据本地元数据与内容关系重新发现媒体，整个推荐过程留在本机 |
-| ▶️ | **播放器** | 继续观看、倍速、音量、全屏、系统播放器；常见容器按需做兼容播放 |
+| ▶️ | **播放器** | 继续观看、稳定拖动、旋转、倍速、音量、全屏和系统播放器；兼容文件可复用 |
 | 📁 | **边看边整理** | 改名、移动、收藏、评分，整理动作直接发生在真实文件上 |
 | 🖼️ | **图片 / 图包阅读** | 图片目录自动作为图包阅读，长图和漫画页按阅读场景展示 |
 | 🔎 | **搜索** | 文件名、文件夹和 Tag 一起搜，适合大媒体库快速定位 |
@@ -85,7 +85,8 @@ LocalHub 的 AI Tag 设计为**本地优先**：
 
 打开一个视频后，不需要在播放器、资源管理器和笔记软件之间来回切换：
 
-- 直接播放并记录进度；
+- 直接播放并记录进度，拖动或用方向键定位；
+- 用旋转按钮或 R / Shift+R 调整观看方向；
 - 查看和调整 AI / 手工标签；
 - 收藏；
 - 一键进入整理；

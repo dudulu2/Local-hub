@@ -5,6 +5,8 @@ import sys
 import tempfile
 import time
 import hashlib
+import re
+import statistics
 from unittest.mock import patch
 from pathlib import Path
 
@@ -16,11 +18,11 @@ import compat_support
 import media_probe
 
 
-def make_video(exe: str, path: Path, codec: str, fmt_args: list[str] | None = None, size: str = "320x180") -> None:
+def make_video(exe: str, path: Path, codec: str, fmt_args: list[str] | None = None, size: str = "320x180", duration: float = 3) -> None:
     command = [
         exe, "-hide_banner", "-loglevel", "error", "-nostdin",
         "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=12",
-        "-t", "3", "-an", "-c:v", codec,
+        "-t", str(duration), "-an", "-c:v", codec,
     ]
     if codec == "libx264":
         command += ["-pix_fmt", "yuv420p"]
@@ -53,7 +55,7 @@ def main() -> None:
         mov = root / "indexed.mov"
         portrait = root / "portrait.mov"
         make_video(exe, native, "libx264")
-        make_video(exe, legacy, "mpeg2video")
+        make_video(exe, legacy, "mpeg2video", duration=7)
         make_video(exe, mov, "libx264")
         make_video(exe, portrait, "libx264", size="180x320")
         ts = root / "avc.ts"
@@ -86,6 +88,18 @@ def main() -> None:
         assert out and out.exists() and out.stat().st_size > 1024
         converted = media_probe.probe_media(out)
         assert converted["videoCodec"] == "h264", converted
+        # Inspect real decoded keyframes, not just the encoder command arguments.
+        frames = subprocess.run(
+            [exe, "-hide_banner", "-nostdin", "-skip_frame", "nokey",
+             "-i", str(out), "-an", "-vf", "showinfo", "-f", "null", "-"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True, errors="replace", timeout=20, check=True,
+        )
+        keyframes = [float(value) for value in re.findall(r"pts_time:([-0-9.]+)", frames.stderr)]
+        assert len(keyframes) >= 4, keyframes
+        assert max(b-a for a,b in zip(keyframes,keyframes[1:])) <= 2.1, keyframes
+        assert float(converted["duration"]) - keyframes[-1] <= 2.1, keyframes
+        print("Transcode keyframe times:", keyframes)
 
         second = manager.start(mov, "remux")
         result2 = wait_job(manager, second["id"])
@@ -108,8 +122,20 @@ def main() -> None:
         assert hashlib.sha256(ts.read_bytes()).digest() == original
         compat_support.cleanup_root(root)
         restarted = compat_support.CompatManager(root)
-        cached = restarted.start(ts)
+        media_probe.clear_probe_cache()
+        with patch.object(media_probe, "probe_media", side_effect=AssertionError("cache hit probed original")):
+            cached = restarted.start(ts)
         assert cached["status"] == "ready" and cached["mode"] == "remux", cached
+        assert cached["duration"] and abs(cached["duration"] - 4) < .5, cached
+        timings = []
+        for _ in range(5):
+            media_probe.clear_probe_cache()
+            restarted = compat_support.CompatManager(root)
+            started = time.perf_counter()
+            assert restarted.start(ts)["status"] == "ready"
+            timings.append((time.perf_counter()-started)*1000)
+        print("Completed compatibility cache lookup ms:", [round(x,2) for x in timings],
+              "median", round(statistics.median(timings),2))
         # Force uses the same real transcoding path, but only with explicit opt-in.
         with patch.object(compat_support,"LARGE_LEGACY_BYTES",1), patch.object(compat_support,"LARGE_TS_BYTES",1):
             blocked = manager.start(legacy_ts)

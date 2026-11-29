@@ -1,0 +1,166 @@
+{
+  "sample": {
+    "durationSeconds": 24,
+    "fps": 15,
+    "landscape": "320x180",
+    "portrait": "180x320",
+    "video": "H.264",
+    "audio": "AAC"
+  },
+  "metrics": [
+    {
+      "case": "native cold first decoded frame",
+      "ms": 1115.9
+    },
+    {
+      "case": "native playing drag outside",
+      "ms": 16.0,
+      "target": 17.28,
+      "actual": 17.29
+    },
+    {
+      "case": "native paused drag",
+      "ms": 9.5,
+      "target": 5.28,
+      "actual": 5.28
+    },
+    {
+      "case": "seek works after pointercancel",
+      "ms": 16.1,
+      "target": 7.44,
+      "actual": 7.44
+    },
+    {
+      "case": "pointercancel discards pending drag without seeking",
+      "passed": true
+    },
+    {
+      "case": "seek works after lostpointercapture",
+      "ms": 16.0,
+      "target": 4.56,
+      "actual": 4.56
+    },
+    {
+      "case": "lostpointercapture discards pending drag without seeking",
+      "passed": true
+    },
+    {
+      "case": "keyboard arrows, Home and End seek while paused",
+      "passed": true
+    },
+    {
+      "case": "native paused click forward",
+      "ms": 10.6,
+      "target": 19.68,
+      "actual": 19.68
+    },
+    {
+      "case": "native paused click backward",
+      "ms": 9.8,
+      "target": 2.88,
+      "actual": 2.88
+    },
+    {
+      "case": "rapid repeated seeks retain latest target",
+      "ms": 397.0,
+      "target": 14.64
+    },
+    {
+      "case": "focused rotation and reset buttons activate with Space without toggling playback",
+      "passed": true
+    },
+    {
+      "case": "fullscreen paused drag",
+      "ms": 16.3,
+      "target": 9.6,
+      "actual": 9.6
+    },
+    {
+      "case": "rotation 0/90/180/270, reset, fullscreen, responsive, state preservation",
+      "passed": true
+    },
+    {
+      "case": "same-item native to compatibility source preserves rotation",
+      "passed": true
+    },
+    {
+      "case": "native warm reopen first decoded frame",
+      "ms": 61.4
+    },
+    {
+      "case": "source switch discards an unfinished drag",
+      "passed": true
+    },
+    {
+      "case": "TS cold remux first decoded frame",
+      "ms": 1049.3
+    },
+    {
+      "case": "TS remux playing drag",
+      "ms": 12.6,
+      "target": 16.335,
+      "actual": 16.351
+    },
+    {
+      "case": "TS remux paused drag",
+      "ms": 9.2,
+      "target": 4.324,
+      "actual": 4.324
+    },
+    {
+      "case": "focused rotation and reset buttons activate with Space without toggling playback",
+      "passed": true
+    },
+    {
+      "case": "fullscreen paused drag",
+      "ms": 15.3,
+      "target": 9.609,
+      "actual": 9.609
+    },
+    {
+      "case": "rotation 0/90/180/270, reset, fullscreen, responsive, state preservation",
+      "passed": true
+    },
+    {
+      "case": "TS cached fresh frontend first decoded frame",
+      "ms": 111.4
+    },
+    {
+      "case": "cached TS opens with original probe route delayed",
+      "originalProbeRequests": 0
+    },
+    {
+      "case": "cache/manual race ownership",
+      "cacheDelayMs": 400,
+      "probeDelayMs": 1200,
+      "compatStarts": 0,
+      "sourceLoads": 1
+    },
+    {
+      "case": "cache/manual race ownership",
+      "cacheDelayMs": 1200,
+      "probeDelayMs": 400,
+      "compatStarts": 1,
+      "sourceLoads": 1
+    },
+    {
+      "case": "portrait first decoded frame",
+      "ms": 76.9
+    },
+    {
+      "case": "focused rotation and reset buttons activate with Space without toggling playback",
+      "passed": true
+    },
+    {
+      "case": "fullscreen paused drag",
+      "ms": 16.0,
+      "target": 9.6,
+      "actual": 9.6
+    },
+    {
+      "case": "rotation 0/90/180/270, reset, fullscreen, responsive, state preservation",
+      "passed": true
+    }
+  ],
+  "pageErrors": []
+}

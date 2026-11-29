@@ -36,6 +36,7 @@
   };
 
   let playbackSession=0, sourceGeneration=0, compatGeneration=0, compatPending=false, sourceMetaListener=null, probePromise=null, nativeFallback=false;
+  const timeline = {dragging:false, pointerId:null, preview:0, pending:null, timer:null, failedTarget:null};
   let thumbObserver = null, thumbQueue = [], thumbActive = 0, thumbGen = 0, searchTimer = null, lastProgressWrite = 0;
   let hoverTimer = null, hoverToken = 0, hoverCard = null, hoverController = null, hoverUrls = [];
   const controllers = new Set(), objectUrls = new Set(), probeCache = new Map();
@@ -136,6 +137,7 @@
   const manage = payload => api('/api/manage', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
 
   function showNotice(title, text = '', progress = null) {
+    delete el.playerNotice.dataset.kind;
     el.playerNoticeTitle.textContent = title;
     el.playerNoticeText.textContent = text;
     el.playerNotice.classList.remove('hidden');
@@ -415,23 +417,186 @@
     if (Number.isFinite(el.video.duration) && el.video.duration > 0) return el.video.duration;
     const d = Number(state.currentProbe?.duration); return Number.isFinite(d) && d > 0 ? d : 0;
   }
-  function updateTimeline(current = el.video.currentTime || 0, duration = playerDuration()) {
-    el.currentTime.textContent = formatTime(current); el.durationTime.textContent = formatTime(duration);
-    el.seekBar.value = duration > 0 ? String(Math.round(Math.max(0, Math.min(1, current/duration))*1000)) : '0';
-    el.seekBar.disabled = duration <= 0;
+  function paintTimeline(current, duration) {
+    const value = duration > 0 ? Math.round(Math.max(0, Math.min(1, current / duration)) * 1000) : 0;
+    const label = formatTime(current);
+    if (el.currentTime.textContent !== label) el.currentTime.textContent = label;
+    if (Number(el.seekBar.value) !== value) el.seekBar.value = String(value);
+    el.seekBar.setAttribute('aria-valuetext', label + ' / ' + formatTime(duration));
   }
+
+  function updateTimeline(current = el.video.currentTime || 0, duration = playerDuration()) {
+    const label = formatTime(duration);
+    if (el.durationTime.textContent !== label) el.durationTime.textContent = label;
+    el.seekBar.disabled = !(duration > 0 && el.video.readyState >= 1 && el.video.getAttribute('src'));
+    // This is the only timeline owner. Playback events must not overwrite an
+    // active drag or a target that the decoder has not yet reached.
+    if (timeline.dragging) return;
+    paintTimeline(timeline.pending?.target ?? current, duration);
+  }
+
+  function clearPendingSeek() {
+    if (timeline.timer) clearTimeout(timeline.timer);
+    timeline.timer = null;
+    timeline.pending = null;
+    el.seekBar.removeAttribute('aria-busy');
+  }
+
+  function releaseScrubPointer() {
+    const pointerId = timeline.pointerId;
+    timeline.dragging = false;
+    timeline.pointerId = null;
+    el.seekBar.classList.remove('is-scrubbing');
+    if (pointerId != null) {
+      try { if (el.seekBar.hasPointerCapture(pointerId)) el.seekBar.releasePointerCapture(pointerId); } catch {}
+    }
+  }
+
+  function resetTimeline() {
+    releaseScrubPointer();
+    clearPendingSeek();
+    timeline.failedTarget = null;
+  }
+
+  function cancelScrub() {
+    if (!timeline.dragging) return;
+    releaseScrubPointer();
+    updateTimeline();
+  }
+
+  function recommendSeekCompat(reason, target) {
+    timeline.failedTarget = target;
+    el.compatBtn.classList.add('recommended');
+    showNotice('当前文件定位不稳定', reason + '。可以点击“兼容播放”修复索引，或使用系统播放器。');
+    el.playerNotice.dataset.kind = 'seek';
+  }
+
+  function finishPendingSeek() {
+    const pending = timeline.pending;
+    if (!pending || pending.session !== playbackSession || pending.source !== sourceGeneration) return;
+    const tolerance = Math.max(0.35, Math.min(2, playerDuration() * 0.001));
+    if (el.video.seeking || el.video.readyState < 2 || Math.abs(el.video.currentTime - pending.target) > tolerance) return;
+    clearPendingSeek();
+    timeline.failedTarget = null;
+    if (el.playerNotice.dataset.kind === 'seek') hideNotice();
+    updateTimeline();
+    persistProgress(true);
+  }
+
+  function seekTo(target) {
+    const duration = playerDuration();
+    if (!(duration > 0) || el.video.readyState < 1 || !el.video.getAttribute('src')) {
+      updateTimeline();
+      return;
+    }
+    target = Math.max(0, Math.min(duration, Number(target) || 0));
+    if (timeline.pending && Math.abs(timeline.pending.target - target) < 0.01) return;
+    clearPendingSeek();
+    timeline.failedTarget = null;
+    if (!el.video.seeking && Math.abs(el.video.currentTime - target) < 0.025) {
+      updateTimeline();
+      return;
+    }
+    const pending = {target, session:playbackSession, source:sourceGeneration};
+    timeline.pending = pending;
+    el.seekBar.setAttribute('aria-busy', 'true');
+    updateTimeline();
+    // Install the monitor before assigning currentTime. A newer seek or source
+    // invalidates the old monitor; no delayed callback can seek the next video.
+    timeline.timer = setTimeout(() => {
+      if (timeline.pending !== pending) return;
+      finishPendingSeek();
+      if (timeline.pending !== pending) return;
+      clearPendingSeek();
+      updateTimeline();
+      if (el.viewer.open) recommendSeekCompat('浏览器在 8 秒内没有完成定位', target);
+    }, 8000);
+    try {
+      el.video.currentTime = target;
+      requestAnimationFrame(finishPendingSeek);
+    } catch {
+      clearPendingSeek();
+      updateTimeline();
+      recommendSeekCompat('浏览器拒绝定位到这个时间点', target);
+    }
+  }
+
+  function previewScrub(clientX) {
+    const rect = el.seekBar.getBoundingClientRect();
+    // Keep the native range keyboard/accessibility semantics, but own pointer
+    // dragging so release outside the track and pointer cancellation are safe.
+    const inset = Math.min(8, rect.width / 2);
+    const fraction = Math.max(0, Math.min(1, (clientX - rect.left - inset) / Math.max(1, rect.width - inset * 2)));
+    timeline.preview = playerDuration() * fraction;
+    paintTimeline(timeline.preview, playerDuration());
+  }
+
+  function finishScrub(event) {
+    if (!timeline.dragging || event.pointerId !== timeline.pointerId) return;
+    previewScrub(event.clientX);
+    const target = timeline.preview;
+    releaseScrubPointer();
+    seekTo(target);
+  }
+
+  el.seekBar.title = '拖动定位；方向键前后 5 秒，PageUp / PageDown 前后 30 秒';
+  el.seekBar.addEventListener('pointerdown', event => {
+    if (el.seekBar.disabled || event.button !== 0 || event.isPrimary === false) return;
+    event.preventDefault();
+    clearPendingSeek();
+    timeline.failedTarget = null;
+    timeline.dragging = true;
+    timeline.pointerId = event.pointerId;
+    el.seekBar.classList.add('is-scrubbing');
+    el.seekBar.focus({preventScroll:true});
+    try { el.seekBar.setPointerCapture(event.pointerId); } catch {}
+    previewScrub(event.clientX);
+  });
+  window.addEventListener('pointermove', event => {
+    if (!timeline.dragging || event.pointerId !== timeline.pointerId) return;
+    event.preventDefault();
+    previewScrub(event.clientX);
+  }, {passive:false});
+  window.addEventListener('pointerup', finishScrub);
+  window.addEventListener('pointercancel', event => {
+    if (event.pointerId === timeline.pointerId) cancelScrub();
+  });
+  el.seekBar.addEventListener('lostpointercapture', cancelScrub);
+  window.addEventListener('blur', cancelScrub);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelScrub(); });
+  el.seekBar.addEventListener('keydown', event => {
+    const offsets = {ArrowLeft:-5, ArrowDown:-5, ArrowRight:5, ArrowUp:5, PageDown:-30, PageUp:30};
+    if (!Object.hasOwn(offsets, event.key) && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    if (el.seekBar.disabled) return;
+    const current = timeline.pending?.target ?? el.video.currentTime ?? 0;
+    cancelScrub();
+    seekTo(event.key === 'Home' ? 0 : event.key === 'End' ? playerDuration() : current + offsets[event.key]);
+  });
+  // Assistive technologies can change a native range without pointer events.
+  const commitRangeValue = () => {
+    if (!timeline.dragging) seekTo(playerDuration() * Number(el.seekBar.value) / 1000);
+  };
+  el.seekBar.addEventListener('input', commitRangeValue);
+  el.seekBar.addEventListener('change', commitRangeValue);
+  el.video.addEventListener('seeked', finishPendingSeek);
+  el.video.addEventListener('canplay', finishPendingSeek);
+  el.video.addEventListener('emptied', resetTimeline);
+  el.viewer.addEventListener('close', resetTimeline);
+
   function setMode(mode, label) {
     state.playbackMode = mode; el.playMode.textContent = label; el.playMode.classList.toggle('compat', mode === 'compat');
   }
   function resetVideoSource() {
     sourceGeneration++;
+    resetTimeline();
     if(sourceMetaListener){el.video.removeEventListener('loadedmetadata',sourceMetaListener);sourceMetaListener=null;}
     el.video.pause();el.video.removeAttribute('src');el.video.load();
     updateTimeline(0,state.currentProbe?.duration||0);el.playBtn.textContent='▶';
   }
   function loadVideoSource(url, mode='native', compatLabel='原生') {
     if(!state.current)return;
-    const restore=state.restoreTime||state.progress[state.current.id]?.time||0;
+    const restore=state.restoreTime ?? state.progress[state.current.id]?.time ?? 0;
     resetVideoSource();setMode(mode,compatLabel);
     const generation=sourceGeneration, session=playbackSession;
     sourceMetaListener=()=>{
@@ -472,7 +637,8 @@
       if(!force){compatPending=false;el.compatBtn.disabled=false;return;}
     }
     persistProgress(true);
-    state.restoreTime=el.video.currentTime||state.progress[item.id]?.time||state.restoreTime||0;
+    state.restoreTime=timeline.pending?.target ?? timeline.failedTarget ?? (el.video.readyState>=1 ? el.video.currentTime : state.progress[item.id]?.time ?? state.restoreTime ?? 0);
+    resetTimeline();
     el.video.pause();
     showNotice(mode==='remux'?'正在准备兼容封装':'正在准备兼容播放',mode==='remux'?'保留视频编码，优先封装为 MP4（音频必要时转换）。':'正在生成本地 H.264/AAC 兼容文件，原文件不会修改。',0);
     const finish=()=>{if(!active())return;compatPending=false;clearTimeout(state.compatPoll);state.compatPoll=null;el.compatBtn.disabled=false;};
@@ -519,10 +685,10 @@
     }
     if(nativeFallback)return;
     nativeFallback=true;
-    const item=state.current,session=playbackSession;
+    const item=state.current,session=playbackSession,source=sourceGeneration,generation=compatGeneration;
     let probe=state.currentProbe;
     try{if(!probe?.ok)probe=await (probePromise||getProbe(item));}catch{}
-    if(session!==playbackSession||state.current?.id!==item.id||compatPending)return;
+    if(session!==playbackSession||source!==sourceGeneration||generation!==compatGeneration||state.current?.id!==item.id||compatPending)return;
     if(probe?.ok){renderProbe(probe);await startCompatibility(preferredCompatMode(probe));}
     else{
       showNotice('媒体信息暂不可用',reason+'；请点击“兼容播放”重试，或使用系统播放器。');
@@ -537,6 +703,8 @@
     if(previous&&previous!==item.id)cancelCompatRequest(previous);
     playbackSession++;const session=playbackSession;
     resetCompatController();
+    const openingGeneration=compatGeneration;
+    const openingActive=()=>session===playbackSession&&openingGeneration===compatGeneration;
     state.current=null;state.currentProbe=null;resetVideoSource();
     state.current=item;state.hasPlayedCurrent=false;lastProgressWrite=0;nativeFallback=false;probePromise=null;state.restoreTime=state.progress[item.id]?.time||0;
     el.viewerTitle.textContent=item.name;el.viewerPath.textContent=item.path;el.manageTags.value=(item.tags||[]).join(', ');el.renameInput.value=item.stem||item.name.replace(/\.[^.]+$/,'');el.moveInput.value=item.folder||'';el.managePanel.classList.add('hidden');renderViewerTags(item);updateViewerFav();
@@ -545,6 +713,25 @@
     showNotice('正在分析媒体','检查容器、编码和浏览器兼容性…');
     if(!el.viewer.open)el.viewer.showModal();
     const unsafe=UNSAFE_NATIVE_EXTS.has(String(item.ext||'').toLowerCase());
+    // A completed, source-validated compatibility cache needs no new probe.
+    // On a miss or a short lookup timeout, use the normal diagnostic path.
+    if (unsafe) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      try {
+        const cached = await api('/api/compat/cached?path=' + encodeURIComponent(item.id), {signal:controller.signal});
+        if (!openingActive()) return;
+        if (cached.job?.status === 'ready') {
+          state.compatJob = cached.job;
+          el.diagnostics.textContent = '已复用本地兼容缓存';
+          hideNotice();
+          loadVideoSource(cached.job.url, 'compat', cached.job.mode === 'remux' ? '兼容封装' : '兼容转码');
+          return;
+        }
+      } catch {}
+      finally { clearTimeout(timer); }
+      if (!openingActive()) return;
+    }
     // Native-compatible formats are not held hostage by a slow diagnostic.
     // Once a valid first frame is playing, do not switch simply because a probe
     // reports a warning. A real decode error triggers the one fallback owner.
@@ -552,12 +739,12 @@
     if(!unsafe)loadVideoSource(item.url,'native','原生');
     try{
       let probe=await probePromise;
-      if(session!==playbackSession)return;
+      if(!openingActive())return;
       if(unsafe&&probe?.probeTransient){
         await new Promise(resolve=>setTimeout(resolve,300));
-        if(session!==playbackSession)return;
+        if(!openingActive())return;
         probePromise=getProbe(item);probe=await probePromise;
-        if(session!==playbackSession)return;
+        if(!openingActive())return;
       }
       renderProbe(probe);
       if(compatPending||nativeFallback)return;
@@ -568,7 +755,7 @@
         hideNotice();
       }
     }catch(e){
-      if(session!==playbackSession)return;
+      if(!openingActive())return;
       el.diagnostics.textContent='诊断失败：'+e.message;
       if(unsafe&&!compatPending){showNotice('媒体信息暂不可用','请点击“兼容播放”重试，或使用系统播放器。');el.compatBtn.classList.add('recommended');}
       else if(!compatPending&&!state.compatJob&&!el.video.error)hideNotice();
@@ -577,7 +764,7 @@
 
   function persistProgress(force=false){
     // Probes and empty/blocked sources must never erase a previous position.
-    if(!state.current||!el.video.currentSrc||el.video.readyState<1||!Number.isFinite(el.video.duration)||el.video.duration<=0)return;
+    if(timeline.pending||!state.current||!el.video.currentSrc||el.video.readyState<1||!Number.isFinite(el.video.duration)||el.video.duration<=0)return;
     const id=state.current.id, duration=el.video.duration, now=Date.now(), time=el.video.currentTime||0;
     if(!force&&now-lastProgressWrite<10000)return;
     const old=state.progress[id];
@@ -610,7 +797,7 @@
   el.video.addEventListener('play',()=>{el.playBtn.textContent='❚❚';hideNotice();});
   el.video.addEventListener('playing',()=>{state.hasPlayedCurrent=true;});
   el.video.addEventListener('pause',()=>{el.playBtn.textContent='▶';persistProgress(true);});
-  el.video.addEventListener('timeupdate',()=>{updateTimeline();persistProgress(false);});
+  el.video.addEventListener('timeupdate',()=>{finishPendingSeek();updateTimeline();persistProgress(false);});
   el.video.addEventListener('durationchange',()=>updateTimeline());
   el.video.addEventListener('loadedmetadata',()=>updateTimeline());
   el.video.addEventListener('error',()=>{
@@ -621,30 +808,30 @@
     if(state.current&&!compatPending&&el.video.currentSrc&&!el.video.videoWidth)fallbackNative('视频轨道没有正常显示');
   });
 
-  el.seekBar.addEventListener('input',()=>{const d=playerDuration();if(d>0)el.currentTime.textContent=formatTime(d*Number(el.seekBar.value)/1000);});
-  el.seekBar.addEventListener('change',()=>{const d=playerDuration();if(!d)return;const target=d*Number(el.seekBar.value)/1000;try{el.video.currentTime=target;}catch{}setTimeout(()=>{if(state.playbackMode==='native'&&Math.abs((el.video.currentTime||0)-target)>Math.max(3,d*.02)){showNotice('当前文件无法稳定拖动','媒体有时长，但浏览器没有建立完整 seek 范围。建议使用兼容播放。');el.compatBtn.classList.add('recommended');}},650);});
   el.volumeBar.oninput=()=>{el.video.volume=Number(el.volumeBar.value);el.video.muted=el.video.volume===0;el.muteBtn.textContent=el.video.muted?'🔇':'🔊';};
   el.muteBtn.onclick=()=>{el.video.muted=!el.video.muted;el.muteBtn.textContent=el.video.muted?'🔇':'🔊';};
   el.speedSelect.onchange=()=>{el.video.playbackRate=Number(el.speedSelect.value)||1;};
   el.compatBtn.onclick=async()=>{
     if(!state.current||compatPending)return;
-    const session=playbackSession,item=state.current;
+    const session=playbackSession,item=state.current,source=sourceGeneration,generation=compatGeneration;
+    const active=()=>session===playbackSession&&source===sourceGeneration&&generation===compatGeneration&&state.current?.id===item.id;
     let probe=state.currentProbe;
     if(!probe?.ok){
       el.compatBtn.disabled=true;
-      try{probe=await getProbe(item);if(session!==playbackSession)return;renderProbe(probe);}
-      catch(e){if(session===playbackSession)el.diagnostics.textContent='诊断失败：'+e.message;}
-      finally{if(session===playbackSession)el.compatBtn.disabled=false;}
+      try{probe=await getProbe(item);if(!active())return;renderProbe(probe);}
+      catch(e){if(active())el.diagnostics.textContent='诊断失败：'+e.message;}
+      finally{if(session===playbackSession&&!compatPending)el.compatBtn.disabled=false;}
     }
-    if(session!==playbackSession)return;
-    // A user who explicitly retries a failed remux can request real conversion.
+    // A cached/opening source may have become ready while this click awaited
+    // diagnostics. Do not reinterpret an old click as "transcode this remux".
+    if(!active())return;
     const mode=(state.playbackMode==='compat'&&state.compatJob?.mode==='remux')||state.compatJob?.blocked&&state.compatJob?.mode==='transcode'?'transcode':preferredCompatMode(probe);
     const forceUnknown=!probe?.ok;
     if(forceUnknown&&!window.confirm('无法可靠识别媒体信息。是否手动尝试转换？'))return;
     startCompatibility(mode,{manual:true,force:forceUnknown});
   };
   el.systemPlayerBtn.onclick=async()=>{if(!state.current)return;try{await api('/api/compat/open-system',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:state.current.id})});toast('已交给系统播放器');}catch(e){toast(e.message);}};
-  el.fullscreenBtn.onclick=()=>{const target=el.stage;if(document.fullscreenElement)document.exitFullscreen();else target.requestFullscreen?.();};
+  el.fullscreenBtn.onclick=()=>{const target=el.shell;if(document.fullscreenElement)document.exitFullscreen();else target.requestFullscreen?.();};
 
   el.closeViewer.onclick=closeViewer;el.viewer.addEventListener('cancel',e=>{e.preventDefault();closeViewer();});
   el.closeReader.onclick=()=>el.reader.close();el.readerPrev.onclick=()=>stepReader(-1);el.readerNext.onclick=()=>stepReader(1);el.reader.addEventListener('cancel',e=>{e.preventDefault();el.reader.close();});
@@ -652,7 +839,27 @@
   el.prevPage.onclick=()=>changePage(-1);el.nextPage.onclick=()=>changePage(1);el.rescan.onclick=rescan;el.brand.onclick=()=>loadHome().catch(e=>toast(e.message));el.clearSearch.onclick=()=>{el.search.value='';loadHome().catch(e=>toast(e.message));};
   el.search.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>searchNow(el.search.value),240);});
   $$('.main-nav button').forEach(b=>b.onclick=()=>{const r=b.dataset.route;state.clientIds=[];if(r==='home')loadHome();else if(r==='root'){state.folder='';loadList('folder',{offset:0});}else if(r==='favorite'||r==='continue')loadClientSubset(r,{offset:0});else loadList(r,{offset:0});});
-  document.addEventListener('keydown',e=>{if(el.reader.open&&!['INPUT','TEXTAREA'].includes(e.target.tagName)){if(e.key==='ArrowLeft')stepReader(-1);if(e.key==='ArrowRight')stepReader(1);}if(el.viewer.open&&!['INPUT','TEXTAREA'].includes(e.target.tagName)){if(e.key==='Escape'){e.preventDefault();closeViewer();}if(e.key===' '){e.preventDefault();el.playBtn.click();}if(e.key==='e'||e.key==='E')el.managePanel.classList.toggle('hidden');}});
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (el.viewer.open && event.key === 'Escape') {
+      if (!document.fullscreenElement) { event.preventDefault(); closeViewer(); }
+      return;
+    }
+    // Let focused controls keep native keyboard activation (Space on rotation,
+    // compatibility and fullscreen buttons; arrows on select/range inputs).
+    if (event.target.closest?.('input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"])')) return;
+    if (el.reader.open) {
+      if (event.key === 'ArrowLeft') { event.preventDefault(); stepReader(-1); }
+      if (event.key === 'ArrowRight') { event.preventDefault(); stepReader(1); }
+    }
+    if (!el.viewer.open) return;
+    if (event.key === ' ') { event.preventDefault(); if (!event.repeat) el.playBtn.click(); }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      seekTo((timeline.pending?.target ?? el.video.currentTime ?? 0) + (event.key === 'ArrowRight' ? 5 : -5));
+    }
+    if (event.key === 'e' || event.key === 'E') el.managePanel.classList.toggle('hidden');
+  });
   window.addEventListener('beforeunload',()=>{persistProgress(true);clearThumbWork();clearInterval(state.compatPoll);});
 
   refreshUserState().catch(e=>toast('用户记录读取失败：'+e.message)).finally(()=>{if(!state.requestToken)loadHome().catch(e=>{el.meta.textContent='索引加载失败';toast(e.message);});});

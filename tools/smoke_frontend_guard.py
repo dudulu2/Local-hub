@@ -1,46 +1,42 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+version = (ROOT / "VERSION").read_text("utf-8").strip()
 html = (ROOT / "smart_index.html").read_text("utf-8")
 features = (ROOT / "v23_features.js").read_text("utf-8")
 player_fix = (ROOT / "v23_player_fix.js").read_text("utf-8")
+smart = (ROOT / "smart_ui.js").read_text("utf-8")
 
 marker = "2.3.2 observer guard"
 assert marker in html, "frontend observer guard missing"
-assert "<script src=\"/ux_enhancements.js?v=2.4.1\"></script>" in html
-assert "<script src=\"/v23_features.js?v=2.4.1\"></script>" in html
-assert html.index(marker) < html.index("<script src=\"/ux_enhancements.js?v=2.4.1\"></script>"), "observer guard must run before UX observer"
-assert html.index(marker) < html.index("<script src=\"/v23_features.js?v=2.4.1\"></script>"), "observer guard must run before v23 features"
+for name in ("ux_enhancements", "v23_features"):
+    script = f'<script src="/{name}.js?v={version}"></script>'
+    assert script in html
+    assert html.index(marker) < html.index(script), "observer guard must run before enhancement observers"
 assert "target===document.body" in html
 assert "target?.id==='rescanBtn'" in html
 assert "attributeFilter:['disabled']" in html
 
-# v23_features still contains the original rescan repaint implementation. The
-# guard above narrows its observer to disabled only, preventing self-triggering
-# childList loops.
+# Keep the body observer guard: broad whole-page scans on time label updates
+# used to trigger expensive work and self-triggering rescan repaint loops.
 assert "new MutationObserver(repaint).observe(rescan" in features
 
-# The interaction repair owns the capture-phase drag path. It may wrap global
-# fetch solely to time-bound /api/media/probe, but it must never add a second
-# source-selection/probe controller or mutate video.src.
-assert "document.documentElement.dataset.interactionFix = '2.4-probe-failfast'" in player_fix
+# The repair layer handles card dragging and the diagnostic deadline only.
+# It cannot become a second media-source or timeline controller.
+assert "document.documentElement.dataset.interactionFix = '2.4.2-unified-timeline'" in player_fix
 assert "window.addEventListener('dragstart'" in player_fix
 assert "function cleanDrag(state = armedDrag" in player_fix
-assert "event.stopPropagation();" in player_fix
 assert "dropTargetAt(event.clientX, event.clientY" in player_fix
 assert "url.includes('/api/media/probe')" in player_fix
 assert "setTimeout(() => controller.abort(), 6500)" in player_fix
 assert "video.removeAttribute('src')" not in player_fix
 assert "video.src =" not in player_fix
+assert "video.currentTime =" not in player_fix
 assert "compatBtn.click()" not in player_fix
 assert "autoCompat(" not in player_fix
-
-# Timeline input is UI-only while dragging. Exactly one real seek is committed
-# on release/change; failure may recommend compatibility but never launches it.
-assert "window.addEventListener('input'" in player_fix
-assert "event.stopImmediatePropagation();" in player_fix
-assert "function commitSeek()" in player_fix
-assert "video.currentTime = target" in player_fix
-assert "}, 8000);" in player_fix
+assert "setPointerCapture" in smart and "lostpointercapture" in smart
+assert "function seekTo(target)" in smart
+# Actual pointer/keyboard behavior and source-switch races are exercised by
+# smoke_playback_242.py using real Edge, beyond this ownership guard.
 
 print("frontend interaction guard smoke test passed")

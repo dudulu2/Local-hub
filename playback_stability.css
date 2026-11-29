@@ -2,16 +2,34 @@
 .viewer{margin:auto;inset:0;max-width:calc(100vw - 16px);box-sizing:border-box}
 .viewer.v23-viewer{scrollbar-gutter:stable both-edges}
 .viewer.v23-viewer .dialog-close{position:absolute;float:none;right:12px;top:12px;margin:0}
-.viewer .player-shell{min-width:0;width:100%}
+.viewer .player-shell{min-width:0;min-height:0;width:100%}
 .viewer .viewer-stage{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;width:100%;position:relative;overflow:hidden}
-.viewer .viewer-stage #videoPlayer{display:block;width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;min-width:0;min-height:0;margin:0!important;object-fit:contain!important;object-position:50% 50%!important}
+/* Dimensions are measured from the rotated intrinsic bounds. Max-size caps on
+   the unrotated element would squash or crop 90/270-degree video. */
+.viewer .viewer-stage #videoPlayer{display:block;position:absolute;left:50%;top:50%;width:var(--lh-video-width,100%)!important;height:var(--lh-video-height,100%)!important;max-width:none!important;max-height:none!important;min-width:0;min-height:0;margin:0!important;object-fit:contain!important;object-position:50% 50%!important;transform:translate(-50%,-50%) rotate(var(--lh-video-rotation,0deg));transform-origin:center;flex:none}
 .viewer-stage:fullscreen{width:100%;height:100%;background:#000;display:flex;align-items:center;justify-content:center}
-.viewer-stage:fullscreen #videoPlayer{width:100%!important;height:100%!important;object-fit:contain!important;object-position:center!important}
+/* Fullscreen includes the controls; the video alone never consumes the toolbar. */
+#playerShell:fullscreen{width:100vw!important;height:100vh!important;max-width:none;max-height:none;margin:0;padding:0;display:flex;flex-direction:column;background:#000;box-sizing:border-box}
+#playerShell:fullscreen .viewer-stage{flex:1;min-height:0}
+#playerShell:fullscreen .player-controls{flex:0 0 auto}
 .viewer.lh-player-portrait{width:min(720px,94vw);height:min(96vh,1040px)}
 .viewer.lh-player-portrait .player-shell{height:min(78vh,760px)}
-.viewer.lh-system-preferred #systemPlayerBtn,.viewer.lh-system-preferred #compatBtn{display:inline-flex!important;align-items:center}
+
+/* Controls can wrap at narrow widths and in the portrait dialog. Nothing
+   floats over or rotates with the video, including compatibility actions. */
+.viewer .player-controls{height:auto;min-height:54px;flex:0 0 auto;flex-wrap:wrap;column-gap:8px;row-gap:6px;padding:8px 12px;box-sizing:border-box}
+.viewer .player-controls button,.viewer .player-controls .time-text,.viewer .player-controls .volume-bar,.viewer .player-controls .speed-select{flex:0 0 auto}
+.viewer .player-controls .seek-bar{min-width:80px;flex:1 1 160px;height:28px;touch-action:none}
+.viewer #compatBtn,.viewer #systemPlayerBtn{display:inline-flex!important;align-items:center;justify-content:center}
+.viewer .lh-rotation-control{width:auto;min-width:58px;display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.viewer .lh-rotation-control>span:first-child{font-size:22px;line-height:1}
+.viewer .lh-rotation-angle{font-size:10px;font-variant-numeric:tabular-nums}
+.viewer .lh-rotation-reset{width:36px;font-size:10px}
+.viewer .lh-rotation-control:disabled,.viewer .lh-rotation-reset:disabled{opacity:.4;cursor:default}
+.viewer .lh-rotation-control:focus-visible,.viewer .lh-rotation-reset:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.viewer .viewer-stage .player-notice{left:12px!important;right:auto!important;bottom:12px!important;transform:none!important;max-width:min(620px,calc(100% - 24px))!important;box-sizing:border-box;overflow-wrap:anywhere}
 .viewer.lh-system-preferred #systemPlayerBtn.lh-recommended{border-color:#6d4b1c;color:#ffc164;background:#21180e}
 .viewer.lh-system-preferred #playMode{color:#b08b57!important}
 .v23-rec-card.lh-rec-previewing .v23-rec-thumb{border-color:#595960}
 .v23-rec-card.lh-rec-previewing .v23-rec-ext{opacity:.65}
-@media(max-width:760px){.viewer.lh-player-portrait{width:100vw;max-width:100vw;height:100vh;max-height:100vh;border-radius:0}.viewer.lh-player-portrait .player-shell{height:72vh}}
+@media(max-width:760px){.viewer.lh-player-portrait{width:100vw;max-width:100vw;height:100vh;max-height:100vh;border-radius:0}.viewer.lh-player-portrait .player-shell{height:72vh}.viewer .player-controls{column-gap:5px;padding:6px 8px}}

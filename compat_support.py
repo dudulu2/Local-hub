@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -42,11 +43,15 @@ def cleanup_root(root: Path) -> None:
                 path.unlink(missing_ok=True)
                 continue
             stat = path.stat()
-            if now - stat.st_mtime > CACHE_MAX_AGE:
+            try:
+                used_at = max(stat.st_mtime, path.with_suffix(".json").stat().st_mtime)
+            except OSError:
+                used_at = stat.st_mtime
+            if now - used_at > CACHE_MAX_AGE:
                 path.unlink(missing_ok=True)
                 path.with_suffix(".json").unlink(missing_ok=True)
             else:
-                completed.append((stat.st_mtime, stat.st_size, path))
+                completed.append((used_at, stat.st_size, path))
         except OSError:
             pass
     total = sum(size for _, size, _ in completed)
@@ -141,7 +146,63 @@ class CompatManager:
             return "这个视频需要整段重建时间轴/转码且文件较大，LocalHub 已阻止自动转码以保护播放性能；请优先使用系统播放器。"
         return ""
 
+    def cached(self, source: Path, requested_mode: str | None = None) -> dict | None:
+        """Return only a completed, identity-matched output; never probe or convert.
+
+        A remux job can have fallen back to transcoding, so prefer the actual
+        transcode result even when its original cache key was for remuxing.
+        """
+        candidates = []
+        with self.lock:
+            for mode in ("transcode", "remux"):
+                job_id = self._job_id(source, mode)
+                job = self.jobs.get(job_id)
+                if job and job.status in {"queued", "working"}:
+                    continue
+                output = self.folder / f"{job_id}.mp4"
+                if not job or job.status != "ready":
+                    try:
+                        info = json.loads(output.with_suffix(".json").read_text("utf-8"))
+                        if not isinstance(info, dict) or info.get("mode") not in {"remux", "transcode"}:
+                            continue
+                        if not output.is_file() or output.stat().st_size <= 1024:
+                            continue
+                    except (OSError, UnicodeError, ValueError):
+                        continue
+                    duration = info.get("duration")
+                    if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+                        duration = None
+                    job = CompatJob(
+                        job_id=job_id, source=source, output=output,
+                        mode=info["mode"], duration=duration,
+                        status="ready", progress=100.0, finished_at=time.time(),
+                    )
+                    self.jobs[job_id] = job
+                try:
+                    if not job.output.is_file() or job.output.stat().st_size <= 1024:
+                        continue
+                except OSError:
+                    continue
+                if requested_mode == "transcode" and job.mode != "transcode":
+                    continue
+                candidates.append(job)
+            if not candidates:
+                return None
+            job = min(candidates, key=lambda item: item.mode != "transcode")
+            try:
+                # Touch the descriptor, not the immutable MP4: stable media
+                # validators let browser range caches survive repeated opens.
+                os.utime(job.output.with_suffix(".json"), None)
+            except OSError:
+                pass
+            return job.public()
+
     def start(self, source: Path, requested_mode: str | None = None, *, force: bool = False) -> dict:
+        # Reopening a completed conversion must not wait behind preview probes,
+        # or even require FFmpeg to be available in this session.
+        cached = self.cached(source, requested_mode)
+        if cached:
+            return cached
         probe = media_probe.probe_media(source)
         mode = requested_mode if requested_mode in {"remux", "transcode"} else probe.get("compatMode", "transcode")
         if mode not in {"remux", "transcode"}:
@@ -161,20 +222,6 @@ class CompatManager:
 
             job = CompatJob(job_id=job_id, source=source, output=output, mode=mode, duration=probe.get("duration"), force=force)
             self.jobs[job_id] = job
-            cache_info = {}
-            try:
-                cache_info = json.loads(output.with_suffix(".json").read_text("utf-8"))
-            except (OSError, ValueError):
-                pass
-            if output.is_file() and output.stat().st_size > 1024 and cache_info.get("mode") in {"remux", "transcode"}:
-                job.mode = cache_info["mode"]
-                job.status, job.progress = "ready", 100.0
-                job.finished_at = time.time()
-                try:
-                    os.utime(output, None)
-                except OSError:
-                    pass
-                return job.public()
             blocked = "" if force else self._auto_block_reason(source, probe, mode)
             if blocked:
                 # Use the normal error state so the existing browser poller stops
@@ -248,6 +295,8 @@ class CompatManager:
                 if not result.get("ok") or actual <= 0 or severe or (expected > 0 and abs(actual-expected)>max(5, expected*0.1)):
                     ok = False
                     job.error = "兼容封装后的时间轴验证失败"
+                else:
+                    job.duration = actual
             if not ok and not job.cancelled and job.mode == "remux":
                 job.mode = "transcode"
                 job.progress = 0.0
@@ -280,7 +329,7 @@ class CompatManager:
                     info = job.output.with_suffix(".json")
                     try:
                         temp_info = info.with_suffix(".tmp")
-                        temp_info.write_text(json.dumps({"mode": job.mode}), "utf-8")
+                        temp_info.write_text(json.dumps({"mode": job.mode, "duration": job.duration}), "utf-8")
                         os.replace(temp_info, info)
                     except OSError:
                         pass
@@ -332,6 +381,16 @@ class CompatManager:
                 "-filter_threads", "1",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", "-threads", "2",
                 "-c:a", "aac", "-b:a", "160k",
+            ]
+            # Bound random-access decoding work. The x264 default GOP is 250
+            # frames (about ten seconds at 25 fps); generated compatibility files
+            # instead provide a keyframe at least every two media seconds.
+            fps = float(probe.get("fps") or 30.0)
+            if not math.isfinite(fps) or not 0.5 <= fps <= 240:
+                fps = 30.0
+            command += [
+                "-g", str(max(1, int(round(fps * 2)))),
+                "-force_key_frames", "expr:gte(t,n_forced*2)",
             ]
             if str(probe.get("audioCodec", "none")).lower() not in {"", "none", "unknown"}:
                 command += ["-af", "aresample=async=1:first_pts=0"]
@@ -419,6 +478,17 @@ def install(server_module) -> None:
         manager = CompatManager(store.root)
 
         class CompatHandler(BaseHandler):
+            def do_HEAD(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                if parsed.path == "/api/compat/file":
+                    query = urllib.parse.parse_qs(parsed.query)
+                    output = manager.output_for(query.get("id", [""])[0])
+                    if not output:
+                        self.send_error(404)
+                        return
+                    return self._serve_media(output, head_only=True)
+                return super().do_HEAD()
+
             def do_POST(self):
                 parsed = urllib.parse.urlsplit(self.path)
                 if parsed.path == "/api/compat/start":
@@ -457,6 +527,13 @@ def install(server_module) -> None:
                 query = urllib.parse.parse_qs(parsed.query)
                 if parsed.path == "/api/health":
                     return self._send_json({"ok": True, "service": "LocalHub"})
+                if parsed.path == "/api/compat/cached":
+                    try:
+                        media = store.resolve_media(query.get("path", [""])[0])
+                    except (ValueError, FileNotFoundError):
+                        self.send_error(404)
+                        return
+                    return self._send_json({"ok": True, "job": manager.cached(media)})
                 if parsed.path == "/api/media/probe":
                     relative = query.get("path", [""])[0]
                     try:
