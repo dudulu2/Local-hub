@@ -116,7 +116,7 @@ def main():
                             assert "原生" in mode,mode
                         first.locator("#closeViewer").click()
                         first.locator("#viewer").wait_for(state="hidden")
-                        print(f"Edge decoded {name}: centered, {mode}",flush=True)
+                        print(f"Edge decoded {name}: centered, {'remux' if compat else 'native'}",flush=True)
 
                     moved=first.request.post("/api/manage",data={"action":"move","paths":["sample.ts"],"folder":"target","create":False})
                     assert moved.ok,moved.text()
